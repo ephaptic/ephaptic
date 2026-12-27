@@ -1,0 +1,227 @@
+package ephaptic_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/ephaptic/ephaptic/packages/go"
+	"github.com/ugorji/go/codec"
+)
+
+type frame = map[string]any
+
+type peer struct {
+	t        *testing.T
+	ctx      context.Context
+	shutdown context.CancelFunc
+	conn     *websocket.Conn
+	mp       codec.MsgpackHandle
+}
+
+func dial(t *testing.T, server ephaptic.Server) *peer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	serverCtx, shutdown := context.WithCancel(ctx)
+	httpServer := httptest.NewServer(server.Handler(serverCtx))
+	t.Cleanup(httpServer.Close)
+	t.Cleanup(shutdown)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/_ephaptic", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.CloseNow() })
+	p := &peer{t: t, ctx: ctx, shutdown: shutdown, conn: conn}
+	p.mp.MapType = reflect.TypeOf(frame{})
+	p.mp.WriteExt = true
+	p.mp.SignedInteger = true
+	return p
+}
+
+func (p *peer) send(f frame) {
+	p.t.Helper()
+	var b []byte
+	if err := codec.NewEncoderBytes(&b, &p.mp).Encode(f); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := p.conn.Write(p.ctx, websocket.MessageBinary, b); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *peer) read() frame {
+	p.t.Helper()
+	kind, b, err := p.conn.Read(p.ctx)
+	if err != nil || kind != websocket.MessageBinary {
+		p.t.Fatalf("expected a binary frame: type=%v, error=%v", kind, err)
+	}
+	var f frame
+	if err := codec.NewDecoderBytes(b, &p.mp).Decode(&f); err != nil {
+		p.t.Fatal(err)
+	}
+	return f
+}
+
+func (p *peer) want(f frame) {
+	p.t.Helper()
+	if got := p.read(); !reflect.DeepEqual(got, f) {
+		p.t.Fatalf("got %#v, want %#v", got, f)
+	}
+}
+
+func TestBindingAndValidation(t *testing.T) {
+	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+		"triple": {Params: []string{"x", "y", "z"}, Handle: func(c *ephaptic.Call) (any, error) {
+			return c.Args, nil
+		}},
+	}})
+	if err := p.conn.Write(p.ctx, websocket.MessageBinary, []byte{0xc1}); err != nil {
+		t.Fatal(err)
+	}
+	p.send(frame{"type": "rpc", "id": 8, "name": "triple", "args": []any{nil},
+		"kwargs": frame{"z": []byte{1, 2}, "y": false}})
+	p.want(frame{"id": int64(8), "result": []any{nil, false, []byte{1, 2}}})
+	for _, tc := range []struct {
+		name string
+		args []any
+		kw   frame
+		code string
+	}{
+		{"absent", nil, nil, "NOT_FOUND"},
+		{"triple", nil, frame{"z": false}, "VALIDATION_ERROR"},
+		{"triple", []any{nil, 2}, frame{"x": 1, "z": 3}, "VALIDATION_ERROR"},
+		{"triple", []any{1, 2, 3}, frame{"other": 0}, "VALIDATION_ERROR"},
+	} {
+		p.send(frame{"type": "rpc", "id": 9, "name": tc.name, "args": tc.args, "kwargs": tc.kw})
+		reply := p.read()
+		wire, _ := reply["error"].(frame)
+		if reply["id"] != int64(9) || wire["code"] != tc.code {
+			t.Errorf("%+v: got %#v", tc, reply)
+		}
+	}
+}
+
+func TestIdentityIsConnectionLocalAndLoadedOnce(t *testing.T) {
+	s := ephaptic.Server{
+		LoadIdentity: func(_ context.Context, auth any) (any, error) {
+			if auth == "invalid" {
+				return "must not be used", errors.New("denied")
+			}
+			if auth == "nil pointer" {
+				return (*string)(nil), nil
+			}
+			return auth, nil
+		},
+		Methods: map[string]ephaptic.Method{
+			"mine": {RequiresLogin: true, Handle: func(c *ephaptic.Call) (any, error) {
+				return c.User, c.Emit("update", frame{"user": c.User})
+			}},
+		},
+	}
+	call := frame{"type": "rpc", "id": 1, "name": "mine"}
+	user := dial(t, s)
+	user.send(frame{"type": "init", "auth": false})
+	user.send(frame{"type": "init", "auth": "changed"})
+	for _, init := range []frame{nil, {"type": "init", "auth": "invalid"}, {"type": "init", "auth": "nil pointer"}} {
+		anon := dial(t, s)
+		if init != nil {
+			anon.send(init)
+		}
+		anon.send(call)
+		anon.want(frame{"id": int64(1), "error": frame{"code": "UNAUTHORIZED", "message": "Unauthorized.", "data": nil}})
+	}
+	user.send(call)
+	user.want(frame{"type": "event", "name": "update", "payload": frame{"args": []any{}, "kwargs": frame{"user": false}}})
+	user.want(frame{"id": int64(1), "result": false})
+}
+
+func TestShutdownCancelsIdentityLoaderAndPendingCalls(t *testing.T) {
+	started, stopped := make(chan struct{}), make(chan struct{})
+	p := dial(t, ephaptic.Server{
+		LoadIdentity: func(ctx context.Context, _ any) (any, error) {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		},
+		Methods: map[string]ephaptic.Method{
+			"pending": {Handle: func(*ephaptic.Call) (any, error) {
+				t.Error("ran an RPC before identity loading completed or after shutdown")
+				return nil, nil
+			}},
+		},
+	})
+	p.send(frame{"type": "init"})
+	p.send(frame{"type": "rpc", "name": "pending", "id": 1})
+	select {
+	case <-started:
+	case <-p.ctx.Done():
+		t.Fatal("loader did not start")
+	}
+	p.shutdown()
+	select {
+	case <-stopped:
+	case <-p.ctx.Done():
+		t.Fatal("loader did not stop on shutdown")
+	}
+	if _, _, err := p.conn.Read(p.ctx); err == nil || p.ctx.Err() != nil {
+		t.Fatal("expected socket to close without a reply")
+	}
+}
+
+func TestStreamFailureIsTerminalAndPanicsAreMasked(t *testing.T) {
+	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+		"partial": {Handle: func(*ephaptic.Call) (any, error) {
+			return ephaptic.Stream(func(yield func(any) error) error {
+				if err := yield(nil); err != nil {
+					return err
+				}
+				return fmt.Errorf("private: %w", &ephaptic.ServiceError{Code: "STOP", Message: "stopped", Data: false})
+			}), nil
+		}},
+		"panic": {Handle: func(*ephaptic.Call) (any, error) { panic("private") }},
+		"empty": {Handle: func(*ephaptic.Call) (any, error) {
+			return ephaptic.Stream(func(func(any) error) error { return nil }), nil
+		}},
+	}})
+	p.send(frame{"type": "rpc", "id": 1, "name": "partial"})
+	p.want(frame{"id": int64(1), "stream": true})
+	p.want(frame{"id": int64(1), "chunk": nil})
+	p.want(frame{"id": int64(1), "error": frame{"code": "STOP", "message": "stopped", "data": false}})
+	p.send(frame{"type": "rpc", "id": 2, "name": "panic"})
+	p.want(frame{"id": int64(2), "error": frame{"code": "INTERNAL", "message": "Internal server error.", "data": nil}})
+	p.send(frame{"type": "rpc", "id": 3, "name": "empty"})
+	p.want(frame{"id": int64(3), "stream": true})
+	p.want(frame{"id": int64(3), "done": true})
+}
+
+func TestOpenStreamAllowsOtherCallsAndStopsOnDisconnect(t *testing.T) {
+	stopped := make(chan struct{})
+	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+		"wait": {Handle: func(c *ephaptic.Call) (any, error) {
+			return ephaptic.Stream(func(func(any) error) error {
+				<-c.Context.Done()
+				close(stopped)
+				return c.Context.Err()
+			}), nil
+		}},
+		"other": {Handle: func(*ephaptic.Call) (any, error) { return nil, nil }},
+	}})
+	p.send(frame{"type": "rpc", "id": 1, "name": "wait"})
+	p.want(frame{"id": int64(1), "stream": true})
+	p.send(frame{"type": "rpc", "id": 2, "name": "other"})
+	p.want(frame{"id": int64(2), "result": nil})
+	p.conn.CloseNow()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("disconnect did not cancel the stream")
+	}
+}

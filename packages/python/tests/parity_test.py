@@ -1,12 +1,9 @@
-"""
-Python client X TS server :D
-"""
+"""Python client against the TS (default), Go, or both parity servers."""
 
 import asyncio
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -15,46 +12,59 @@ from ephaptic import connect
 from ephaptic.errors import EphapticError
 
 REPO = Path(__file__).resolve().parents[3]
-SERVER_DIR = REPO / 'packages' / 'js' / 'server'
-HARNESS = SERVER_DIR / 'src' / 'tests' / 'parity-server.mjs'
-BUILT = SERVER_DIR / 'dist' / 'index.js'
-
-pytestmark = [
-    pytest.mark.skipif(shutil.which('node') is None, reason='node is not installed'),
-    pytest.mark.skipif(not BUILT.exists(), reason="run 'npm run build' in packages/js/server first"),
-    pytest.mark.skipif(not HARNESS.exists(), reason='parity harness is absent'),
-]
+TS_DIR = REPO / 'packages' / 'js' / 'server'
+GO_DIR = REPO / 'packages' / 'go'
+TARGET = os.environ.get('EPHAPTIC_PARITY_SERVER', 'ts')
+if TARGET not in ('ts', 'go', 'both'):
+    raise pytest.UsageError('EPHAPTIC_PARITY_SERVER must be ts, go, or both')
 
 
-@pytest.fixture(scope='module')
-def ts_server():
-    proc = subprocess.Popen(
-        [shutil.which('node'), str(HARNESS)],
-        cwd=str(SERVER_DIR),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
+@pytest.fixture(scope='module', params=['ts', 'go'] if TARGET == 'both' else [TARGET])
+async def parity_server(request, tmp_path_factory):
+    if request.param == 'ts':
+        harness = TS_DIR / 'src' / 'tests' / 'parity-server.mjs'
+        if not shutil.which('node'):
+            pytest.skip('node is not installed')
+        if not (TS_DIR / 'dist' / 'index.js').exists():
+            pytest.skip("run 'npm run build' in packages/js/server first")
+        if not harness.exists():
+            pytest.skip('parity harness is absent')
+        command = ['node', str(harness)]
+        cwd = TS_DIR
+    else:
+        if not shutil.which('go'):
+            pytest.fail('Go is required for the Go parity server')
+        # Run the binary directly so teardown owns the listening process.
+        binary = tmp_path_factory.mktemp('go') / 'parity-server'
+        await asyncio.to_thread(
+            subprocess.run, ['go', 'build', '-o', binary, './cmd/parity-server'],
+            cwd=GO_DIR, check=True, timeout=180,
+        )
+        command = [str(binary)]
+        cwd = GO_DIR
+
+    proc = await asyncio.create_subprocess_exec(
+        *command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
         env={**os.environ, 'PARITY_PORT': '0'},
     )
     try:
-        line = proc.stdout.readline()
-        if not line.startswith('READY'):
-            proc.kill()
-            remainder = proc.stdout.read()
-            pytest.fail(f'parity server did not start: {line}{remainder}')
-        port = int(line.split()[1])
-        yield f'ws://127.0.0.1:{port}/_ephaptic'
+        line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
+        if not line.startswith(b'READY '):
+            pytest.fail(f'{request.param} parity server did not start: {line!r}')
+        yield f'ws://127.0.0.1:{int(line.split()[1])}/_ephaptic'
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
 
 
 @pytest.fixture
-async def client(ts_server):
-    c = await connect(ts_server, auth={'token': 'user-1'})
+async def client(parity_server):
+    c = await connect(parity_server, auth={'token': 'user-1'})
     try:
         yield c
     finally:
@@ -98,8 +108,8 @@ async def test_requires_login_admits_an_authenticated_caller(client):
     assert await client.secret() == 'sk-proj-1234'
 
 
-async def test_requires_login_refuses_an_anonymous_caller(ts_server):
-    anon = await connect(ts_server)
+async def test_requires_login_refuses_an_anonymous_caller(parity_server):
+    anon = await connect(parity_server)
     try:
         with pytest.raises(EphapticError) as excinfo:
             await anon.secret()
