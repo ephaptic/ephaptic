@@ -2,9 +2,13 @@
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
+from collections import deque
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from threading import Event, Thread
 
 import pytest
 
@@ -19,8 +23,52 @@ if TARGET not in ('ts', 'go', 'both'):
     raise pytest.UsageError('EPHAPTIC_PARITY_SERVER must be ts, go, or both')
 
 
+@contextmanager
+def _running_server(command, cwd, timeout=10):
+    # Drain both streams throughout the run, keeping only a bounded diagnostic tail.
+    output = deque(maxlen=8)
+    started = Event()
+    port = None
+
+    def drain():
+        nonlocal port
+        for line in iter(lambda: proc.stdout.readline(1024), b''):
+            output.append(line)
+            match = re.fullmatch(rb'READY ([0-9]{1,5})\r?\n', line)
+            if match and port is None:
+                port = int(match[1])
+                started.set()
+        started.set()  # EOF before readiness
+
+    with subprocess.Popen(
+        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env={**os.environ, 'PARITY_PORT': '0'},
+    ) as proc:
+        reader = Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            ready = started.wait(timeout)
+            if ready and port and port <= 65535 and proc.poll() is None:
+                yield f'ws://127.0.0.1:{port}/_ephaptic'
+                return
+        finally:
+            with suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                proc.wait()
+            reader.join()
+
+    reason = 'did not start' if ready else 'timed out starting'
+    diagnostics = b''.join(output).decode(errors='replace')
+    pytest.fail(f'{command[0]} {reason} (exit {proc.returncode}): {diagnostics}')
+
+
 @pytest.fixture(scope='module', params=['ts', 'go'] if TARGET == 'both' else [TARGET])
-async def parity_server(request, tmp_path_factory):
+def parity_server(request, tmp_path_factory):
     if request.param == 'ts':
         harness = TS_DIR / 'src' / 'tests' / 'parity-server.mjs'
         if not shutil.which('node'):
@@ -36,30 +84,15 @@ async def parity_server(request, tmp_path_factory):
             pytest.fail('Go is required for the Go parity server')
         # Run the binary directly so teardown owns the listening process.
         binary = tmp_path_factory.mktemp('go') / 'parity-server'
-        await asyncio.to_thread(
-            subprocess.run, ['go', 'build', '-o', binary, './cmd/parity-server'],
+        subprocess.run(
+            ['go', 'build', '-o', binary, './cmd/parity-server'],
             cwd=GO_DIR, check=True, timeout=180,
         )
         command = [str(binary)]
         cwd = GO_DIR
 
-    proc = await asyncio.create_subprocess_exec(
-        *command, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-        env={**os.environ, 'PARITY_PORT': '0'},
-    )
-    try:
-        line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
-        if not line.startswith(b'READY '):
-            pytest.fail(f'{request.param} parity server did not start: {line!r}')
-        yield f'ws://127.0.0.1:{int(line.split()[1])}/_ephaptic'
-    finally:
-        if proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+    with _running_server(command, cwd) as url:
+        yield url
 
 
 @pytest.fixture

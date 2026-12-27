@@ -19,6 +19,10 @@ caller anonymous. Handlers can return `*ephaptic.ServiceError` for public errors
 or `ephaptic.Stream` for incremental output. See `cmd/parity-server` for examples;
 its loopback-only test loader trusts the supplied token.
 
+The WebSocket upgrader accepts clients without an `Origin` header and checks
+browser origins against the request host by default. Cross-origin browser
+connections are rejected.
+
 ## Parity contract
 
 Mount the server at `/_ephaptic`. Each binary WebSocket message contains one
@@ -45,7 +49,8 @@ broadcast, rate limiting or schema generation.
 Calls run concurrently. Keep shared data safe for concurrent use, stop on
 `c.Context.Done()` or a failed yield, and cancel the application context on
 shutdown to close upgraded sockets. The connection closes on a message over
-1 MiB, more than 64 outstanding calls, or a write exceeding 10 seconds.
+1 MiB, more than 64 outstanding calls, a failed write or a 10-second write
+timeout. An unencodable result or error returns `INTERNAL` on the same socket.
 
 ## Tests
 

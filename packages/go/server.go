@@ -29,10 +29,11 @@ type Method struct {
 
 // Call is valid through the end of the handler or its returned stream.
 type Call struct {
-	Context context.Context
-	User    any
-	Args    []any
-	conn    *websocket.Conn
+	Context      context.Context
+	User         any
+	Args         []any
+	conn         *websocket.Conn
+	closeSession func()
 }
 
 // Stream produces chunks synchronously. Stop on a yield error or cancellation.
@@ -72,10 +73,13 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 
 func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 	ctx, cancel := context.WithCancel(parent)
+	closeSession := sync.OnceFunc(func() {
+		cancel()
+		conn.CloseNow()
+	})
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	defer conn.CloseNow()
-	defer cancel()
+	defer closeSession()
 	conn.SetReadLimit(1 << 20)
 	slots := make(chan struct{}, 64)
 	var user any
@@ -132,7 +136,7 @@ func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 			}
 			callCtx, end := context.WithCancel(ctx)
 			defer end()
-			call := &Call{Context: callCtx, User: user, conn: conn}
+			call := &Call{Context: callCtx, User: user, conn: conn, closeSession: closeSession}
 			if err := s.invoke(call, id, f); err != nil && ctx.Err() == nil {
 				call.sendError(id, err)
 			}
@@ -166,9 +170,11 @@ var internalError = &ServiceError{Code: "INTERNAL", Message: "Internal server er
 func (c *Call) sendError(id int64, err error) {
 	var public *ServiceError
 	if errors.As(err, &public) && public != nil {
-		if c.send(frame{"id": id, "error": public}) == nil {
+		if c.send(frame{"id": id, "error": public}) == nil || c.Context.Err() != nil {
 			return
 		}
+		// The public error couldn't be encoded. A failed write would have
+		// cancelled the session, so only encoding failures reach this fallback.
 	}
 	c.send(frame{"id": id, "error": internalError})
 }
@@ -179,9 +185,9 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 			err = internalError
 		}
 	}()
-	name, _ := f["name"].(string)
+	name, valid := f["name"].(string)
 	m, ok := s.Methods[name]
-	if !ok {
+	if !valid || !ok {
 		return &ServiceError{Code: "NOT_FOUND", Message: "Function not found."}
 	}
 	if m.RequiresLogin && c.User == nil {
@@ -198,6 +204,9 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 	stream, ok := result.(Stream)
 	if !ok {
 		return c.send(frame{"id": id, "result": result})
+	}
+	if stream == nil {
+		return internalError
 	}
 	if err := c.send(frame{"id": id, "stream": true}); err != nil {
 		return err
@@ -247,5 +256,12 @@ func (c *Call) send(f frame) error {
 	}
 	ctx, cancel := context.WithTimeout(c.Context, 10*time.Second)
 	defer cancel()
-	return c.conn.Write(ctx, websocket.MessageBinary, b)
+	// Interrupt a stuck write even if the transport doesn't honor the deadline.
+	stop := context.AfterFunc(ctx, c.closeSession)
+	defer stop()
+	if err := c.conn.Write(ctx, websocket.MessageBinary, b); err != nil {
+		c.closeSession()
+		return err
+	}
+	return nil
 }

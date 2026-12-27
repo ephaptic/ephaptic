@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +110,40 @@ func TestBindingAndValidation(t *testing.T) {
 			t.Errorf("%+v: got %#v", tc, reply)
 		}
 	}
+}
+
+func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
+	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+		"": {Handle: func(*ephaptic.Call) (any, error) { return "unexpected", nil }},
+	}})
+	for _, request := range []frame{
+		{"type": "rpc", "id": 1},
+		{"type": "rpc", "id": 1, "name": false},
+	} {
+		p.send(request)
+		got := p.read()
+		wire, _ := got["error"].(frame)
+		if got["id"] != int64(1) || wire["code"] != "NOT_FOUND" {
+			t.Errorf("%v: got %v", request, got)
+		}
+	}
+}
+
+func TestInvalidResultsFailBeforeOpeningStream(t *testing.T) {
+	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+		"nilStream": {Handle: func(*ephaptic.Call) (any, error) { return ephaptic.Stream(nil), nil }},
+		"badResult": {Handle: func(*ephaptic.Call) (any, error) { return complex(1, 2), nil }},
+		"badError": {Handle: func(*ephaptic.Call) (any, error) {
+			return nil, &ephaptic.ServiceError{Code: "CUSTOM", Data: complex(1, 2)}
+		}},
+		"next": {Handle: func(*ephaptic.Call) (any, error) { return true, nil }},
+	}})
+	for _, name := range []string{"badResult", "badError", "nilStream"} {
+		p.send(frame{"type": "rpc", "name": name, "id": 1})
+		p.want(frame{"id": int64(1), "error": frame{"code": "INTERNAL", "message": "Internal server error.", "data": nil}})
+	}
+	p.send(frame{"type": "rpc", "name": "next", "id": 2})
+	p.want(frame{"id": int64(2), "result": true})
 }
 
 func TestIdentityIsConnectionLocalAndLoadedOnce(t *testing.T) {
@@ -223,5 +261,86 @@ func TestOpenStreamAllowsOtherCallsAndStopsOnDisconnect(t *testing.T) {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("disconnect did not cancel the stream")
+	}
+}
+
+// Fail writes after the upgrade without closing the underlying connection.
+type failingListener struct {
+	net.Listener
+	fail   atomic.Bool
+	writes atomic.Int32
+	err    error
+}
+
+type failingConn struct {
+	net.Conn
+	listener *failingListener
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &failingConn{Conn: c, listener: l}, nil
+}
+
+func (c *failingConn) Write(b []byte) (int, error) {
+	if c.listener.fail.Load() {
+		c.listener.writes.Add(1)
+		return 0, c.listener.err
+	}
+	return c.Conn.Write(b)
+}
+
+func TestWriteFailureClosesSessionWithoutRetry(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		err    error
+	}{
+		{"emit", io.ErrClosedPipe},
+		{"typedError", context.DeadlineExceeded},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			stopped := make(chan struct{})
+			s := ephaptic.Server{Methods: map[string]ephaptic.Method{
+				"emit": {Handle: func(c *ephaptic.Call) (any, error) {
+					return nil, c.Emit("event", nil)
+				}},
+				"typedError": {Handle: func(*ephaptic.Call) (any, error) {
+					return nil, &ephaptic.ServiceError{Code: "CUSTOM"}
+				}},
+			}}
+			h := s.Handler(ctx)
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(stopped)
+				h.ServeHTTP(w, r)
+			}))
+			listener := &failingListener{Listener: srv.Listener, err: tc.err}
+			srv.Listener = listener
+			srv.Start()
+			defer srv.Close()
+			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseNow()
+			listener.fail.Store(true)
+			p := &peer{t: t, ctx: ctx, conn: conn}
+			p.send(frame{"type": "rpc", "id": 1, "name": tc.method})
+			select {
+			case <-stopped:
+			case <-ctx.Done():
+				t.Fatal("write failed but the session remained active")
+			}
+			if n := listener.writes.Load(); n != 1 {
+				t.Fatalf("got %d writes after upgrade; want one", n)
+			}
+			if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+				t.Fatal("expected immediate disconnection without an error frame")
+			}
+		})
 	}
 }
