@@ -85,7 +85,7 @@ def parity_server(request, tmp_path_factory):
         # Run the binary directly so teardown owns the listening process.
         binary = tmp_path_factory.mktemp('go') / 'parity-server'
         subprocess.run(
-            ['go', 'build', '-o', binary, './cmd/parity-server'],
+            ['go', 'build', '-buildvcs=false', '-o', binary, './cmd/parity-server'],
             cwd=GO_DIR, check=True, timeout=180,
         )
         command = [str(binary)]

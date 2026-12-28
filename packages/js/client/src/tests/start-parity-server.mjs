@@ -25,7 +25,7 @@ export async function startServer(t, target) {
         dir = mkdtempSync(join(tmpdir(), 'ephaptic-go-'));
         command = join(dir, 'parity-server');
         args = [];
-        execFileSync('go', ['build', '-o', command, './cmd/parity-server'], { cwd, timeout: 180_000 });
+        execFileSync('go', ['build', '-buildvcs=false', '-o', command, './cmd/parity-server'], { cwd, timeout: 180_000 });
     }
 
     child = spawn(command, args, {
