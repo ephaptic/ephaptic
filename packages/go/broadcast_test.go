@@ -96,6 +96,23 @@ func TestBroadcastTargetsAllAndOnlyMatchingConnections(t *testing.T) {
 	other.who(int64(0))
 }
 
+func TestBroadcastPositionalIsIndependentAndIsolated(t *testing.T) {
+	s := eventServer()
+	open := servePeers(t, s)
+	a, b := open(), open()
+	a.login("a", "a")
+	b.login("b", "b")
+	args := []any{frame{"id": int64(7)}, nil, false}
+	if n, err := s.BroadcastArgs([]any{"a", "a"}, "Request", args, nil); err != nil || n != 1 {
+		t.Fatalf("queued=%d err=%v", n, err)
+	}
+	args[0] = nil
+	broadcast(t, s, []any{"a", "b"}, "barrier", nil, 2)
+	a.want(frame{"type": "event", "name": "Request", "payload": frame{"args": []any{frame{"id": int64(7)}, nil, false}, "kwargs": frame{}}})
+	a.want(event("barrier", frame{}))
+	b.want(event("barrier", frame{}))
+}
+
 func TestBroadcastRejectsInvalidTargetsWithoutChangingLogin(t *testing.T) {
 	s := eventServer()
 	s.LoadIdentity = func(_ context.Context, auth any) (any, error) {
