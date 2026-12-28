@@ -260,14 +260,22 @@ func (m Method) bind(f frame) ([]any, bool) {
 
 // Emit delivers a named event with keyword arguments to this caller only.
 func (c *Call) Emit(name string, kwargs map[string]any) error {
-	return c.send(eventFrame(name, kwargs))
+	return c.EmitArgs(name, nil, kwargs)
 }
 
-func eventFrame(name string, kwargs map[string]any) frame {
+// EmitArgs delivers positional and keyword arguments to this caller only.
+func (c *Call) EmitArgs(name string, args []any, kwargs map[string]any) error {
+	return c.send(eventFrame(name, args, kwargs))
+}
+
+func eventFrame(name string, args []any, kwargs map[string]any) frame {
+	if args == nil {
+		args = []any{}
+	}
 	if kwargs == nil {
 		kwargs = frame{}
 	}
-	return frame{"type": "event", "name": name, "payload": frame{"args": []any{}, "kwargs": kwargs}}
+	return frame{"type": "event", "name": name, "payload": frame{"args": args, "kwargs": kwargs}}
 }
 
 func encode(f frame) ([]byte, error) {

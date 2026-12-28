@@ -19,6 +19,12 @@ var ErrBroadcastQueueFull = errors.New("ephaptic: broadcast queue full")
 // rejects the entire list. A full queue skips just that connection and causes
 // Broadcast to return ErrBroadcastQueueFull.
 func (s *Server) Broadcast(users []any, name string, kwargs map[string]any) (int, error) {
+	return s.BroadcastArgs(users, name, nil, kwargs)
+}
+
+// BroadcastArgs accepts positional and keyword arguments in the Python
+// event format. The payload is encoded once, before delivery can begin.
+func (s *Server) BroadcastArgs(users []any, name string, args []any, kwargs map[string]any) (int, error) {
 	if len(users) == 0 {
 		return 0, nil
 	}
@@ -30,7 +36,7 @@ func (s *Server) Broadcast(users []any, name string, kwargs map[string]any) (int
 		}
 		keys[key] = struct{}{}
 	}
-	b, err := encode(eventFrame(name, kwargs))
+	b, err := encode(eventFrame(name, args, kwargs))
 	if err != nil {
 		return 0, err
 	}

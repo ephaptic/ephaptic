@@ -51,6 +51,11 @@ same user has other connections. From a handler or a background task, use
 queued, err := server.Broadcast([]any{"alice", int64(42)}, "updated", map[string]any{"version": 3})
 ```
 
+For positional events (including a single object passed as the first argument),
+use `server.BroadcastArgs(users, name, []any{object}, nil)` or
+`c.EmitArgs(name, []any{object}, nil)`. A nil positional list encodes as `[]`
+and a nil keyword map as `{}`.
+
 Targets match the identity returned by `LoadIdentity`. Strings, booleans and
 integers are distinct: `false`, `0`, `"0"` and `""` each identify different
 users. Named types use their underlying values, and integer widths and
