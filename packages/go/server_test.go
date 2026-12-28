@@ -150,6 +150,22 @@ func TestOptionalArgumentsPreserveExplicitFalsyAndRejectUnknownNames(t *testing.
 	}
 }
 
+func TestBindingDetailsAreOptInAndNeverReflectUnknownNames(t *testing.T) {
+	p := dial(t, &ephaptic.Server{BindingDetails: true, Methods: map[string]ephaptic.Method{"lookup": {Params: []string{"item", "count"}, Defaults: map[string]any{"count": 1}}}})
+	for _, tc := range []struct {
+		args    []any
+		kwargs  frame
+		message string
+	}{
+		{nil, nil, "missing a required argument: 'item'"},
+		{[]any{nil}, frame{"item": false}, "multiple values for argument 'item'"},
+		{[]any{nil}, frame{"other-private-field": false}, "Invalid arguments."},
+	} {
+		p.send(frame{"type": "rpc", "name": "lookup", "args": tc.args, "kwargs": tc.kwargs, "id": 1})
+		p.want(frame{"id": int64(1), "error": frame{"code": "VALIDATION_ERROR", "message": tc.message, "data": nil}})
+	}
+}
+
 func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
 	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"": {Handle: func(*ephaptic.Call) (any, error) { return "unexpected", nil }},
