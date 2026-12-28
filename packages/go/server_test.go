@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,7 +30,12 @@ type peer struct {
 	mp       codec.MsgpackHandle
 }
 
-func dial(t *testing.T, server ephaptic.Server) *peer {
+func dial(t *testing.T, server *ephaptic.Server) *peer {
+	t.Helper()
+	return servePeers(t, server)()
+}
+
+func servePeers(t *testing.T, server *ephaptic.Server) func() *peer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
@@ -37,7 +43,12 @@ func dial(t *testing.T, server ephaptic.Server) *peer {
 	httpServer := httptest.NewServer(server.Handler(serverCtx))
 	t.Cleanup(httpServer.Close)
 	t.Cleanup(shutdown)
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/_ephaptic", nil)
+	return func() *peer { return connectPeer(t, ctx, shutdown, httpServer.URL) }
+}
+
+func connectPeer(t *testing.T, ctx context.Context, shutdown context.CancelFunc, url string) *peer {
+	t.Helper()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http")+"/_ephaptic", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +92,7 @@ func (p *peer) want(f frame) {
 }
 
 func TestBindingAndValidation(t *testing.T) {
-	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"triple": {Params: []string{"x", "y", "z"}, Handle: func(c *ephaptic.Call) (any, error) {
 			return c.Args, nil
 		}},
@@ -113,7 +124,7 @@ func TestBindingAndValidation(t *testing.T) {
 }
 
 func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
-	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"": {Handle: func(*ephaptic.Call) (any, error) { return "unexpected", nil }},
 	}})
 	for _, request := range []frame{
@@ -130,7 +141,7 @@ func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
 }
 
 func TestInvalidResultsFailBeforeOpeningStream(t *testing.T) {
-	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"nilStream": {Handle: func(*ephaptic.Call) (any, error) { return ephaptic.Stream(nil), nil }},
 		"badResult": {Handle: func(*ephaptic.Call) (any, error) { return complex(1, 2), nil }},
 		"badError": {Handle: func(*ephaptic.Call) (any, error) {
@@ -147,7 +158,7 @@ func TestInvalidResultsFailBeforeOpeningStream(t *testing.T) {
 }
 
 func TestIdentityIsConnectionLocalAndLoadedOnce(t *testing.T) {
-	s := ephaptic.Server{
+	s := &ephaptic.Server{
 		LoadIdentity: func(_ context.Context, auth any) (any, error) {
 			if auth == "invalid" {
 				return "must not be used", errors.New("denied")
@@ -182,7 +193,7 @@ func TestIdentityIsConnectionLocalAndLoadedOnce(t *testing.T) {
 
 func TestShutdownCancelsIdentityLoaderAndPendingCalls(t *testing.T) {
 	started, stopped := make(chan struct{}), make(chan struct{})
-	p := dial(t, ephaptic.Server{
+	p := dial(t, &ephaptic.Server{
 		LoadIdentity: func(ctx context.Context, _ any) (any, error) {
 			close(started)
 			<-ctx.Done()
@@ -215,7 +226,7 @@ func TestShutdownCancelsIdentityLoaderAndPendingCalls(t *testing.T) {
 }
 
 func TestStreamFailureIsTerminalAndPanicsAreMasked(t *testing.T) {
-	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"partial": {Handle: func(*ephaptic.Call) (any, error) {
 			return ephaptic.Stream(func(yield func(any) error) error {
 				if err := yield(nil); err != nil {
@@ -242,7 +253,7 @@ func TestStreamFailureIsTerminalAndPanicsAreMasked(t *testing.T) {
 
 func TestOpenStreamAllowsOtherCallsAndStopsOnDisconnect(t *testing.T) {
 	stopped := make(chan struct{})
-	p := dial(t, ephaptic.Server{Methods: map[string]ephaptic.Method{
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"wait": {Handle: func(c *ephaptic.Call) (any, error) {
 			return ephaptic.Stream(func(func(any) error) error {
 				<-c.Context.Done()
@@ -270,11 +281,15 @@ type failingListener struct {
 	fail   atomic.Bool
 	writes atomic.Int32
 	err    error
+	stuck  chan struct{} // if set, block the first failing write until the connection closes
+	panics bool
 }
 
 type failingConn struct {
 	net.Conn
 	listener *failingListener
+	closed   chan struct{}
+	once     sync.Once
 }
 
 func (l *failingListener) Accept() (net.Conn, error) {
@@ -282,12 +297,23 @@ func (l *failingListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &failingConn{Conn: c, listener: l}, nil
+	return &failingConn{Conn: c, listener: l, closed: make(chan struct{})}, nil
+}
+
+func (c *failingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }
 
 func (c *failingConn) Write(b []byte) (int, error) {
 	if c.listener.fail.Load() {
-		c.listener.writes.Add(1)
+		if c.listener.writes.Add(1) == 1 && c.listener.stuck != nil {
+			close(c.listener.stuck)
+			<-c.closed
+		}
+		if c.listener.panics {
+			panic("transport write failed")
+		}
 		return 0, c.listener.err
 	}
 	return c.Conn.Write(b)

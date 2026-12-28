@@ -13,7 +13,8 @@ server := ephaptic.Server{Methods: map[string]ephaptic.Method{
 mux.Handle("/_ephaptic", server.Handler(ctx))
 ```
 
-Configure methods before serving. Set `LoadIdentity` to validate auth, and
+Configure methods before serving and keep using the same `*Server` without
+copying it. Set `LoadIdentity` to validate auth, and
 `RequiresLogin` on protected methods. Errors or panics in the loader leave the
 caller anonymous. Handlers can return `*ephaptic.ServiceError` for public errors
 or `ephaptic.Stream` for incremental output. See `cmd/parity-server` for examples;
@@ -37,14 +38,39 @@ MessagePack map, using the same frames as the Python client and TS server:
   as supplied values. Unexpected errors are masked as `INTERNAL`.
 - Streams send `{id, stream: true}`, zero or more `{id, chunk}` frames in order,
   then either `{id, done: true}` or one error. Calls can interleave by ID.
-- `Emit` sends `{type: "event", name, payload: {args: [], kwargs}}` to the caller.
+- Events use `{type: "event", name, payload: {args: [], kwargs}}`. The list of
+  recipients stays on the server.
+
+## Events
+
+`c.Emit("updated", fields)` sends only to the calling socket, even when the
+same user has other connections. From a handler or a background task, use
+`Server.Broadcast` to reach every active connection for selected users:
+
+```go
+queued, err := server.Broadcast([]any{"alice", int64(42)}, "updated", map[string]any{"version": 3})
+```
+
+Targets match the identity returned by `LoadIdentity`. Strings, booleans and
+integers are distinct: `false`, `0`, `"0"` and `""` each identify different
+users. Named types use their underlying values, and integer widths and
+signedness match by value. Other non-nil Go identities retain their usual RPC
+access but cannot receive broadcasts. Anonymous sockets never register.
+
+An empty list does nothing. Duplicate users are matched once. A nil or
+unsupported target, or a MessagePack encoding error, fails the whole request
+before queueing. `queued` counts connections that accepted the event. Each
+connection has room for 64 pending broadcasts. A full queue skips that socket
+and returns `ephaptic.ErrBroadcastQueueFull`; retrying can duplicate events on
+other sockets. Delivery is asynchronous, so an RPC reply can arrive first.
+Disconnecting or canceling the handler's server context discards pending events.
 
 ## Scope and limits
 
 This slice supports string-keyed maps, signed 64-bit integers and fixed, required
 parameters. Missing, duplicate and extra arguments return `VALIDATION_ERROR`.
-Events go only to the calling socket. There is no client, HTTP RPC routing,
-broadcast, rate limiting or schema generation.
+Broadcasts are local to one `Server` instance. There is no Redis forwarding,
+Go client, HTTP RPC routing, rate limiting or schema generation.
 
 Calls run concurrently. Keep shared data safe for concurrent use, stop on
 `c.Context.Done()` or a failed yield, and cancel the application context on

@@ -13,11 +13,22 @@ import (
 	"github.com/ugorji/go/codec"
 )
 
-// Server is configured before serving. Methods and LoadIdentity may be called
-// concurrently. A nil identity or a loader error means anonymous access.
+// Server is configured before serving and must not be copied after first use.
+// Methods and LoadIdentity may be called concurrently. A nil identity or a
+// loader error means anonymous access.
 type Server struct {
 	Methods      map[string]Method
 	LoadIdentity func(context.Context, any) (any, error)
+
+	mu     sync.Mutex
+	active map[string]map[*session]struct{}
+}
+
+type session struct {
+	ctx    context.Context
+	conn   *websocket.Conn
+	close  func()
+	events chan []byte
 }
 
 // Method lists the required parameters in positional order.
@@ -29,11 +40,10 @@ type Method struct {
 
 // Call is valid through the end of the handler or its returned stream.
 type Call struct {
-	Context      context.Context
-	User         any
-	Args         []any
-	conn         *websocket.Conn
-	closeSession func()
+	Context context.Context
+	User    any
+	Args    []any
+	session *session
 }
 
 // Stream produces chunks synchronously. Stop on a yield error or cancellation.
@@ -73,13 +83,17 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 
 func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 	ctx, cancel := context.WithCancel(parent)
-	closeSession := sync.OnceFunc(func() {
-		cancel()
-		conn.CloseNow()
-	})
+	client := &session{
+		ctx:  ctx,
+		conn: conn,
+		close: sync.OnceFunc(func() {
+			cancel()
+			conn.CloseNow()
+		}),
+	}
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	defer closeSession()
+	defer client.close()
 	conn.SetReadLimit(1 << 20)
 	slots := make(chan struct{}, 64)
 	var user any
@@ -103,12 +117,18 @@ func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 			first = false
 			if f["type"] == "init" && s.LoadIdentity != nil {
 				// Keep reading while the loader runs so a disconnect cancels it.
+				// Register before releasing RPCs, then reuse this worker for events.
 				workers.Add(1)
-				go func() {
+				go func(auth any) {
 					defer workers.Done()
-					defer close(ready)
-					user = s.identity(ctx, f["auth"])
-				}()
+					user = s.identity(ctx, auth)
+					unsubscribe := s.subscribe(client, user)
+					close(ready)
+					if unsubscribe != nil {
+						defer unsubscribe()
+						client.deliverEvents()
+					}
+				}(f["auth"])
 				continue
 			}
 			close(ready)
@@ -136,7 +156,7 @@ func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 			}
 			callCtx, end := context.WithCancel(ctx)
 			defer end()
-			call := &Call{Context: callCtx, User: user, conn: conn, closeSession: closeSession}
+			call := &Call{Context: callCtx, User: user, session: client}
 			if err := s.invoke(call, id, f); err != nil && ctx.Err() == nil {
 				call.sendError(id, err)
 			}
@@ -240,28 +260,51 @@ func (m Method) bind(f frame) ([]any, bool) {
 
 // Emit delivers a named event with keyword arguments to this caller only.
 func (c *Call) Emit(name string, kwargs map[string]any) error {
+	return c.send(eventFrame(name, kwargs))
+}
+
+func eventFrame(name string, kwargs map[string]any) frame {
 	if kwargs == nil {
 		kwargs = frame{}
 	}
-	return c.send(frame{"type": "event", "name": name, "payload": frame{"args": []any{}, "kwargs": kwargs}})
+	return frame{"type": "event", "name": name, "payload": frame{"args": []any{}, "kwargs": kwargs}}
+}
+
+func encode(f frame) ([]byte, error) {
+	var b []byte
+	err := codec.NewEncoderBytes(&b, msgpack).Encode(f)
+	return b, err
 }
 
 func (c *Call) send(f frame) error {
 	if err := c.Context.Err(); err != nil {
 		return err
 	}
-	var b []byte
-	if err := codec.NewEncoderBytes(&b, msgpack).Encode(f); err != nil {
+	b, err := encode(f)
+	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(c.Context, 10*time.Second)
+	return c.session.write(c.Context, b)
+}
+
+func (c *session) write(parent context.Context, b []byte) (err error) {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
+	// The event worker runs outside the RPC handler's panic boundary. A
+	// transport panic, like a write error, leaves the socket unsafe to reuse.
+	defer func() {
+		if recover() != nil {
+			err = errors.New("ephaptic: websocket write panicked")
+		}
+		if err != nil {
+			c.close()
+		}
+	}()
 	// Interrupt a stuck write even if the transport doesn't honor the deadline.
-	stop := context.AfterFunc(ctx, c.closeSession)
+	stop := context.AfterFunc(ctx, c.close)
 	defer stop()
-	if err := c.conn.Write(ctx, websocket.MessageBinary, b); err != nil {
-		c.closeSession()
-		return err
-	}
-	return nil
+	return c.conn.Write(ctx, websocket.MessageBinary, b)
 }
