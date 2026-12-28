@@ -36,7 +36,8 @@
     "dev": "vite",
     "build": "vite build",
     "prepublishOnly": "npm run build",
-    "test": "vitest"
+    "test": "vitest",
+    "test:parity": "npm run build && node --test src/tests/parity.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

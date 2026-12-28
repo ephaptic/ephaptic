@@ -1,5 +1,6 @@
-// A test between the TS server and the Python client :O
+// Loopback fixture for the Python and JavaScript clients.
 
+import { createServer } from "node:http";
 import { Ephaptic, ServiceError, activeUser, emit } from "../../dist/index.js";
 
 class NotEnoughFunds extends ServiceError {
@@ -48,6 +49,7 @@ ephaptic.expose("ping", () => {
 });
 
 const port = Number(process.env.PARITY_PORT || 0);
-const server = ephaptic.listen(port);
-await new Promise(resolve => server.on("listening", resolve));
+const server = createServer();
+ephaptic.attach(server);
+await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
 console.log(`READY ${server.address().port}`);

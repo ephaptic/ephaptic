@@ -64,3 +64,24 @@ EPHAPTIC_PARITY_SERVER=go PYTHONPATH=../python python -m pytest ../python/tests/
 The Python suite defaults to `ts`. Use `EPHAPTIC_PARITY_SERVER=both` to run it
 twice after building `packages/js/server`. The Go fixture builds a temporary
 binary and starts it on loopback with `PARITY_PORT=0`; it prints `READY <port>`.
+
+To test the built `@ephaptic/client` directly from `packages/go`, use Node
+22.12+ and Go 1.23+. The JavaScript suite defaults to `go` and builds the
+client before each run:
+
+```sh
+npm --prefix ../js/client ci --ignore-scripts
+npm --prefix ../js/client run test:parity
+```
+
+To run the same checks against both loopback fixtures, also build the TS server:
+
+```sh
+npm --prefix ../js/server ci --ignore-scripts
+npm --prefix ../js/server run build
+EPHAPTIC_PARITY_SERVER=both npm --prefix ../js/client run test:parity
+```
+
+The JavaScript client sends positional arguments. The Python suite covers named
+arguments. The reconnect check closes the underlying WebSocket and waits for
+the client's automatic retry while the server stays up.
