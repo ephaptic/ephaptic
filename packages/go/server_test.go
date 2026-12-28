@@ -140,6 +140,65 @@ func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
 	}
 }
 
+func TestServerLoginBeforeDispatch(t *testing.T) {
+	var calls atomic.Int32
+	s := &ephaptic.Server{RequireLogin: true,
+		LoadIdentity: func(_ context.Context, auth any) (any, error) { return auth, nil },
+		Methods:      map[string]ephaptic.Method{"read": {Handle: func(*ephaptic.Call) (any, error) { calls.Add(1); return true, nil }}},
+	}
+	connect := servePeers(t, s)
+	p := connect()
+	for _, name := range []any{"read", "missing", nil, false} {
+		p.send(frame{"type": "rpc", "name": name, "id": 1})
+		p.want(frame{"id": int64(1), "error": frame{"code": "UNAUTHORIZED", "message": "Unauthorized.", "data": nil}})
+	}
+	if calls.Load() != 0 {
+		t.Fatal("anonymous call reached handler")
+	}
+	q := connect()
+	q.send(frame{"type": "init", "auth": false}) // false is a non-nil identity.
+	q.send(frame{"type": "rpc", "name": "missing", "id": 2})
+	q.want(frame{"id": int64(2), "error": frame{"code": "NOT_FOUND", "message": "Function not found.", "data": nil}})
+	q.send(frame{"type": "rpc", "name": "read", "id": 3})
+	q.want(frame{"id": int64(3), "result": true})
+	if calls.Load() != 1 {
+		t.Fatal("unexpected number of authenticated calls")
+	}
+}
+
+func TestCompressionOptInAndLargeResult(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			data := strings.Repeat("synthetic-row-", 160000)
+			s := &ephaptic.Server{Compression: enabled, Methods: map[string]ephaptic.Method{
+				"rows": {Handle: func(*ephaptic.Call) (any, error) { return data, nil }},
+			}}
+			h := httptest.NewServer(s.Handler(ctx))
+			defer h.Close()
+			c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(h.URL, "http"), &websocket.DialOptions{CompressionMode: websocket.CompressionNoContextTakeover})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.CloseNow()
+			ext := resp.Header.Get("Sec-WebSocket-Extensions")
+			if enabled != strings.Contains(ext, "permessage-deflate") || enabled && !strings.Contains(ext, "server_no_context_takeover") {
+				t.Fatalf("unexpected compression negotiation: %q", ext)
+			}
+			c.SetReadLimit(3 << 20)
+			p := &peer{t: t, ctx: ctx, conn: c}
+			p.mp.MapType = reflect.TypeOf(frame{})
+			p.mp.WriteExt = true
+			p.mp.SignedInteger = true
+			p.send(frame{"type": "rpc", "name": "rows", "id": 1})
+			if f := p.read(); len(f) != 2 || f["id"] != int64(1) || f["result"] != data {
+				t.Fatal("large reply changed")
+			}
+		})
+	}
+}
+
 func TestInvalidResultsFailBeforeOpeningStream(t *testing.T) {
 	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"nilStream": {Handle: func(*ephaptic.Call) (any, error) { return ephaptic.Stream(nil), nil }},
