@@ -24,6 +24,12 @@ The WebSocket upgrader accepts clients without an `Origin` header and checks
 browser origins against the request host by default. Cross-origin browser
 connections are rejected.
 
+For a private endpoint set `Server.RequireLogin` to deny anonymous calls
+before method lookup or argument binding. `Server.Compression` opts that
+server into permessage-deflate without sharing history between messages.
+Both flags default to false. Use separate servers for endpoints with different
+policies. Large responses also require sufficient read limits in each client.
+
 ## Parity contract
 
 Mount the server at `/_ephaptic`. Each binary WebSocket message contains one

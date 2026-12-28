@@ -19,6 +19,8 @@ import (
 type Server struct {
 	Methods      map[string]Method
 	LoadIdentity func(context.Context, any) (any, error)
+	RequireLogin bool // Deny anonymous RPCs before looking up the method name.
+	Compression  bool // Negotiate permessage-deflate without retaining message history.
 
 	mu     sync.Mutex
 	active map[string]map[*session]struct{}
@@ -73,7 +75,11 @@ var msgpack = func() *codec.MsgpackHandle {
 // close active WebSockets, which net/http leaves open during Shutdown.
 func (s *Server) Handler(ctx context.Context) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
+		var opts websocket.AcceptOptions
+		if s.Compression {
+			opts.CompressionMode = websocket.CompressionNoContextTakeover
+		}
+		conn, err := websocket.Accept(w, r, &opts)
 		if err != nil {
 			return
 		}
@@ -205,6 +211,9 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 			err = internalError
 		}
 	}()
+	if s.RequireLogin && c.User == nil {
+		return &ServiceError{Code: "UNAUTHORIZED", Message: "Unauthorized."}
+	}
 	name, valid := f["name"].(string)
 	m, ok := s.Methods[name]
 	if !valid || !ok {
