@@ -123,6 +123,33 @@ func TestBindingAndValidation(t *testing.T) {
 	}
 }
 
+func TestOptionalArgumentsPreserveExplicitFalsyAndRejectUnknownNames(t *testing.T) {
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
+		"page": {Params: []string{"topic", "filters", "cursor", "limit", "reverse"}, Defaults: map[string]any{"filters": nil, "cursor": "start", "limit": int64(100), "reverse": true}, Handle: func(c *ephaptic.Call) (any, error) { return c.Args, nil }},
+	}})
+	for i, tc := range []struct {
+		args   []any
+		kwargs frame
+		want   []any
+	}{
+		{[]any{"news"}, nil, []any{"news", nil, "start", int64(100), true}},
+		{nil, frame{"topic": "news", "cursor": nil, "limit": 0, "reverse": false}, []any{"news", nil, nil, int64(0), false}},
+		{[]any{"", frame{}, ""}, frame{"limit": 12}, []any{"", frame{}, "", int64(12), true}},
+		{nil, frame{"cursor": "a"}, nil},
+		{[]any{"news"}, frame{"topic": "duplicate"}, nil},
+		{[]any{"news"}, frame{"bad": "hidden"}, nil},
+		{[]any{1, 2, 3, 4, 5, 6}, nil, nil},
+	} {
+		id := int64(i + 1)
+		p.send(frame{"type": "rpc", "id": id, "name": "page", "args": tc.args, "kwargs": tc.kwargs})
+		if tc.want == nil {
+			p.want(frame{"id": id, "error": frame{"code": "VALIDATION_ERROR", "message": "Invalid arguments.", "data": nil}})
+		} else {
+			p.want(frame{"id": id, "result": tc.want})
+		}
+	}
+}
+
 func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
 	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"": {Handle: func(*ephaptic.Call) (any, error) { return "unexpected", nil }},
