@@ -89,7 +89,9 @@ describing excess positional arguments. Only a login-protected method with
 `KeywordDetails` also enabled may identify one unexpected ASCII keyword
 (up to 64 bytes). Argument values are never reflected by the binder. Decoded
 integers fitting int64 remain signed; larger positive arguments stay uint64
-instead of wrapping to negative numbers.
+instead of wrapping to negative numbers. The server encodes nonnegative
+integers using the smallest unsigned MessagePack width, matching Python
+and JS. This matters when a large list is near the client receive limit.
 Broadcasts are local to one `Server` instance. There is no Redis forwarding,
 Go client, HTTP RPC routing, rate limiting or schema generation.
 

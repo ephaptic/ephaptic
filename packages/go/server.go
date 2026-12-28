@@ -70,6 +70,7 @@ type frame = map[string]any
 
 var msgpack = func() *codec.MsgpackHandle {
 	h := &codec.MsgpackHandle{WriteExt: true} // distinguish binary from strings
+	h.PositiveIntUnsigned = true              // Match Python/JS widths at client frame limits.
 	h.MapType = reflect.TypeOf(frame{})
 	h.MaxDepth = 64
 	h.CheckCircularRef = true
