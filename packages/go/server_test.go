@@ -166,6 +166,43 @@ func TestBindingDetailsAreOptInAndNeverReflectUnknownNames(t *testing.T) {
 	}
 }
 
+func TestWideUnsignedArgumentsNeverWrapToNegativeIDs(t *testing.T) {
+	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{"read": {Params: []string{"value"}, Handle: func(c *ephaptic.Call) (any, error) {
+		doc := c.Args[0].(frame)
+		nums := doc["nested"].([]any)
+		return doc["id"] == uint64(1<<63) && nums[0] == int64(1000) && nums[1] == int64(-1) && nums[2] == ^uint64(0), nil
+	}}}})
+	p.send(frame{"type": "rpc", "name": "read", "id": 1, "kwargs": frame{"value": frame{"id": uint64(1 << 63), "nested": []any{1000, -1, ^uint64(0)}}}})
+	p.want(frame{"id": int64(1), "result": true})
+}
+
+func TestPrivateKeywordDiagnosticsAreBounded(t *testing.T) {
+	connect := servePeers(t, &ephaptic.Server{BindingDetails: true, LoadIdentity: func(_ context.Context, auth any) (any, error) { return auth, nil },
+		Methods: map[string]ephaptic.Method{"read": {Params: []string{"item"}, RequiresLogin: true, KeywordDetails: true}}})
+	request := frame{"type": "rpc", "name": "read", "id": 1, "args": []any{1}, "kwargs": frame{"extra": true}}
+	anon := connect()
+	anon.send(request)
+	anon.want(frame{"id": int64(1), "error": frame{"code": "UNAUTHORIZED", "message": "Unauthorized.", "data": nil}})
+	p := connect()
+	p.send(frame{"type": "init", "auth": "synthetic"})
+	for _, tc := range []struct {
+		args   []any
+		kwargs frame
+		want   string
+	}{
+		{[]any{1, 2}, nil, "too many positional arguments"},
+		{[]any{1}, frame{"extra": false}, "got an unexpected keyword argument 'extra'"},
+		{[]any{1}, frame{"other_field2": nil}, "got an unexpected keyword argument 'other_field2'"},
+		{[]any{1}, frame{"extra\nname": 0}, "Invalid arguments."},
+		{[]any{1}, frame{strings.Repeat("a", 65): 0}, "Invalid arguments."},
+		{[]any{1}, frame{"two": 1, "names": 1}, "Invalid arguments."},
+	} {
+		request["args"], request["kwargs"] = tc.args, tc.kwargs
+		p.send(request)
+		p.want(frame{"id": int64(1), "error": frame{"code": "VALIDATION_ERROR", "message": tc.want, "data": nil}})
+	}
+}
+
 func TestInvalidNamesCannotReachEmptyKey(t *testing.T) {
 	p := dial(t, &ephaptic.Server{Methods: map[string]ephaptic.Method{
 		"": {Handle: func(*ephaptic.Call) (any, error) { return "unexpected", nil }},

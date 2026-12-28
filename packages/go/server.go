@@ -4,8 +4,10 @@ package ephaptic
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,10 +39,11 @@ type session struct {
 // Method lists parameters in positional order. A Defaults entry makes the
 // corresponding parameter optional. Treat shared default values as immutable.
 type Method struct {
-	Params        []string
-	Defaults      map[string]any
-	RequiresLogin bool
-	Handle        func(*Call) (any, error)
+	Params         []string
+	Defaults       map[string]any
+	RequiresLogin  bool
+	KeywordDetails bool // With BindingDetails, name a single unexpected identifier on authenticated methods.
+	Handle         func(*Call) (any, error)
 }
 
 // Call is valid through the end of the handler or its returned stream.
@@ -68,11 +71,31 @@ type frame = map[string]any
 var msgpack = func() *codec.MsgpackHandle {
 	h := &codec.MsgpackHandle{WriteExt: true} // distinguish binary from strings
 	h.MapType = reflect.TypeOf(frame{})
-	h.SignedInteger = true
 	h.MaxDepth = 64
 	h.CheckCircularRef = true
 	return h
 }()
+
+// codec.SignedInteger converts uint64 to int64 even when the value is out
+// of range. Keep ordinary integers signed without aliasing large positive
+// identifiers to negative ones. The decoder enforces the nesting limit.
+func normalizeInts(v any) any {
+	switch x := v.(type) {
+	case uint64:
+		if x <= math.MaxInt64 {
+			return int64(x)
+		}
+	case []any:
+		for i, item := range x {
+			x[i] = normalizeInts(item)
+		}
+	case frame:
+		for k, item := range x {
+			x[k] = normalizeInts(item)
+		}
+	}
+	return v
+}
 
 // Handler upgrades requests at the path chosen by the caller. Cancel ctx to
 // close active WebSockets, which net/http leaves open during Shutdown.
@@ -122,6 +145,7 @@ func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 		if !ok {
 			continue
 		}
+		normalizeInts(f)
 		if first {
 			first = false
 			if f["type"] == "init" && s.LoadIdentity != nil {
@@ -262,7 +286,7 @@ func (m Method) bind(f frame) ([]any, string) {
 		return nil, "Invalid arguments."
 	}
 	if len(args) > len(m.Params) {
-		return nil, "Invalid arguments."
+		return nil, "too many positional arguments"
 	}
 	for _, name := range m.Params[:len(args)] {
 		if _, exists := kwargs[name]; exists {
@@ -282,11 +306,31 @@ func (m Method) bind(f frame) ([]any, string) {
 		}
 		args = append(args, value)
 	}
-	// Unused names include keywords duplicating a positional argument.
+	// There is no deterministic first unknown keyword in a Go map. Keep
+	// ambiguous, long or arbitrary strings out of diagnostics.
 	if used != len(kwargs) {
+		if m.RequiresLogin && m.KeywordDetails && len(kwargs) == used+1 {
+			for k := range kwargs {
+				if !slices.Contains(m.Params, k) && keywordIdentifier(k) {
+					return nil, "got an unexpected keyword argument '" + k + "'"
+				}
+			}
+		}
 		return nil, "Invalid arguments."
 	}
 	return args, ""
+}
+
+func keywordIdentifier(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for i, c := range name {
+		if c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // Emit delivers a named event with keyword arguments to this caller only.

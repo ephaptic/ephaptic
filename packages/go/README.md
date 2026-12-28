@@ -78,14 +78,18 @@ Disconnecting or canceling the handler's server context discards pending events.
 
 ## Scope and limits
 
-This slice supports string-keyed maps, signed 64-bit integers and fixed
+This slice supports string-keyed maps, signed 64-bit correlation IDs and fixed
 parameters. For optional arguments add `Defaults: map[string]any{"limit": 100,
 "cursor": nil}` to a method listing those names in `Params`. Defaults apply
 only to omitted fields; callers may still pass explicit nil, zero or false.
 Shared defaults must be treated as immutable. Missing required, duplicate and
 extra arguments return `VALIDATION_ERROR`. `Server.BindingDetails` opts in
-to naming the declared parameter when required or supplied twice. Unknown
-keyword names and argument values are never reflected by this binder.
+to naming the declared parameter when required or supplied twice and to
+describing excess positional arguments. Only a login-protected method with
+`KeywordDetails` also enabled may identify one unexpected ASCII keyword
+(up to 64 bytes). Argument values are never reflected by the binder. Decoded
+integers fitting int64 remain signed; larger positive arguments stay uint64
+instead of wrapping to negative numbers.
 Broadcasts are local to one `Server` instance. There is no Redis forwarding,
 Go client, HTTP RPC routing, rate limiting or schema generation.
 
