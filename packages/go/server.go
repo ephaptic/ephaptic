@@ -17,10 +17,11 @@ import (
 // Methods and LoadIdentity may be called concurrently. A nil identity or a
 // loader error means anonymous access.
 type Server struct {
-	Methods      map[string]Method
-	LoadIdentity func(context.Context, any) (any, error)
-	RequireLogin bool // Deny anonymous RPCs before looking up the method name.
-	Compression  bool // Negotiate permessage-deflate without retaining message history.
+	Methods        map[string]Method
+	LoadIdentity   func(context.Context, any) (any, error)
+	RequireLogin   bool // Deny anonymous RPCs before looking up the method name.
+	Compression    bool // Negotiate permessage-deflate without retaining message history.
+	BindingDetails bool // Name missing or duplicated declared parameters in public errors.
 
 	mu     sync.Mutex
 	active map[string]map[*session]struct{}
@@ -224,9 +225,13 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 	if m.RequiresLogin && c.User == nil {
 		return &ServiceError{Code: "UNAUTHORIZED", Message: "Unauthorized."}
 	}
-	c.Args, ok = m.bind(f)
-	if !ok {
-		return &ServiceError{Code: "VALIDATION_ERROR", Message: "Invalid arguments."}
+	var issue string
+	c.Args, issue = m.bind(f)
+	if issue != "" {
+		if !s.BindingDetails {
+			issue = "Invalid arguments."
+		}
+		return &ServiceError{Code: "VALIDATION_ERROR", Message: issue}
 	}
 	result, err := m.Handle(c)
 	if err != nil {
@@ -250,14 +255,19 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 	return c.send(frame{"id": id, "done": true})
 }
 
-func (m Method) bind(f frame) ([]any, bool) {
+func (m Method) bind(f frame) ([]any, string) {
 	args, positional := f["args"].([]any)
 	kwargs, named := f["kwargs"].(frame)
 	if (!positional && f["args"] != nil) || (!named && f["kwargs"] != nil) {
-		return nil, false
+		return nil, "Invalid arguments."
 	}
-	if len(args)+len(kwargs) > len(m.Params) {
-		return nil, false
+	if len(args) > len(m.Params) {
+		return nil, "Invalid arguments."
+	}
+	for _, name := range m.Params[:len(args)] {
+		if _, exists := kwargs[name]; exists {
+			return nil, "multiple values for argument '" + name + "'"
+		}
 	}
 	used := 0
 	for _, key := range m.Params[len(args):] {
@@ -267,13 +277,16 @@ func (m Method) bind(f frame) ([]any, bool) {
 		} else {
 			value, ok = m.Defaults[key]
 			if !ok {
-				return nil, false
+				return nil, "missing a required argument: '" + key + "'"
 			}
 		}
 		args = append(args, value)
 	}
 	// Unused names include keywords duplicating a positional argument.
-	return args, used == len(kwargs)
+	if used != len(kwargs) {
+		return nil, "Invalid arguments."
+	}
+	return args, ""
 }
 
 // Emit delivers a named event with keyword arguments to this caller only.

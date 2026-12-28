@@ -83,7 +83,9 @@ parameters. For optional arguments add `Defaults: map[string]any{"limit": 100,
 "cursor": nil}` to a method listing those names in `Params`. Defaults apply
 only to omitted fields; callers may still pass explicit nil, zero or false.
 Shared defaults must be treated as immutable. Missing required, duplicate and
-extra arguments return `VALIDATION_ERROR`.
+extra arguments return `VALIDATION_ERROR`. `Server.BindingDetails` opts in
+to naming the declared parameter when required or supplied twice. Unknown
+keyword names and argument values are never reflected by this binder.
 Broadcasts are local to one `Server` instance. There is no Redis forwarding,
 Go client, HTTP RPC routing, rate limiting or schema generation.
 
