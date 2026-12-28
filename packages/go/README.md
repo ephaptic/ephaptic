@@ -78,8 +78,12 @@ Disconnecting or canceling the handler's server context discards pending events.
 
 ## Scope and limits
 
-This slice supports string-keyed maps, signed 64-bit integers and fixed, required
-parameters. Missing, duplicate and extra arguments return `VALIDATION_ERROR`.
+This slice supports string-keyed maps, signed 64-bit integers and fixed
+parameters. For optional arguments add `Defaults: map[string]any{"limit": 100,
+"cursor": nil}` to a method listing those names in `Params`. Defaults apply
+only to omitted fields; callers may still pass explicit nil, zero or false.
+Shared defaults must be treated as immutable. Missing required, duplicate and
+extra arguments return `VALIDATION_ERROR`.
 Broadcasts are local to one `Server` instance. There is no Redis forwarding,
 Go client, HTTP RPC routing, rate limiting or schema generation.
 

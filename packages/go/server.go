@@ -33,9 +33,11 @@ type session struct {
 	events chan []byte
 }
 
-// Method lists the required parameters in positional order.
+// Method lists parameters in positional order. A Defaults entry makes the
+// corresponding parameter optional. Treat shared default values as immutable.
 type Method struct {
 	Params        []string
+	Defaults      map[string]any
 	RequiresLogin bool
 	Handle        func(*Call) (any, error)
 }
@@ -254,17 +256,24 @@ func (m Method) bind(f frame) ([]any, bool) {
 	if (!positional && f["args"] != nil) || (!named && f["kwargs"] != nil) {
 		return nil, false
 	}
-	if len(args)+len(kwargs) != len(m.Params) {
+	if len(args)+len(kwargs) > len(m.Params) {
 		return nil, false
 	}
+	used := 0
 	for _, key := range m.Params[len(args):] {
 		value, ok := kwargs[key]
-		if !ok {
-			return nil, false
+		if ok {
+			used++
+		} else {
+			value, ok = m.Defaults[key]
+			if !ok {
+				return nil, false
+			}
 		}
 		args = append(args, value)
 	}
-	return args, true
+	// Unused names include keywords duplicating a positional argument.
+	return args, used == len(kwargs)
 }
 
 // Emit delivers a named event with keyword arguments to this caller only.
