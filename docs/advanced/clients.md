@@ -13,7 +13,7 @@ const client = connect({
     url: 'wss://my-backend.app/_ephaptic', // default: `/_ephaptic` on the current host
     auth: { jwt: localStorage.getItem('token') }, // passed straight to your identity loader (must be msgpack-serializable)
     timeout: 30_000, // ms to wait for a call's first response before rejecting with `TIMEOUT` (`Infinity` = never)
-    transport: 'websocket', // or 'electron' (IPC); picked automatically if you leave it out
+    transport: 'websocket', // the default; use 'electron' for IPC (in a renderer you have to ask for it, since `WebSocket` exists there too)
 });
 ```
 
@@ -21,7 +21,7 @@ const client = connect({
 
 In the **browser**, the client connects as soon as you call `connect()`.
 
-In **Node** (or anywhere without a `window`), it waits until the first call. That's fine for scripts that call functions, but a script that *only listens for events* will sit there forever, never connected. Kick it off yourself:
+In **Node** (or anywhere without a `window`), it waits until the first call. That's fine for scripts that call functions, but a script that *only listens for events* never connects at all (it just exits). Kick it off yourself:
 
 ```typescript
 const client = connect({ url: 'wss://my-backend.app/_ephaptic' });
@@ -38,7 +38,7 @@ client.on('SomethingHappened', data => console.log(data.message));
 `client.state` is one of `'disconnected'`, `'connecting'`, `'connected'`, `'reconnecting'` or `'closed'`. The client reconnects on its own, and is also an `EventTarget`, so you can watch it happen:
 
 ```typescript
-client.addEventListener('statechange', e => console.log(e.detail.state));
+client.addEventListener('statechange', () => console.log(client.state));
 client.addEventListener('connected', () => console.log('online!'));
 client.addEventListener('disconnected', () => console.log('offline :('));
 ```
@@ -74,4 +74,12 @@ Unlike the JavaScript client, `connect()` here is `await`ed: it returns once the
 Events registered with `@client.on(...)` can be removed with `client.off(name, func)`, and `client.once(name)` works like `on` but only fires once. `client.state` and `client.on_state_change(callback)` tell you about the connection, and `await client.disconnect()` closes it.
 
 !!! info
-    The handler gets the event's fields as **keyword arguments**, so either name the ones you need (like above), or take `**data` to get them all as a dict.
+    The handler gets the event's fields as **keyword arguments**, so either name **all** of them (like above), or take `**data` to get them all as a dict. If you leave one out, Python raises a `TypeError`, which the client logs instead of running your handler.
+
+## Kotlin
+
+There's also an Android client, over in [`packages/kotlin`](https://github.com/ephaptic/ephaptic/tree/main/packages/kotlin). The CLI can generate a typed `EphapticService` for it:
+
+```console
+$ ephaptic generate src.app:ephaptic -o Ephaptic.kt --package-name com.example.app
+```
