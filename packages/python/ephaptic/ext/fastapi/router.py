@@ -1,3 +1,4 @@
+from contextlib import AsyncExitStack
 from typing import *
 from functools import wraps
 import inspect
@@ -6,10 +7,19 @@ import re
 from fastapi import APIRouter, Depends, Request
 from ...ephaptic import Ephaptic, expose, _EXPOSED_FUNCTIONS
 from ...errors import ServiceError
-from ...ctx import active_user
-from ...utils import parse_limit
+from ...ctx import _active_transport_ctx, active_user, is_rpc
+from ...utils import iterate_in_threads, parse_limit
+from .dependencies import Resolver, is_injected, parameters, route_dependencies
 
 _PLACEHOLDER_NAMES = frozenset({'<lambda>', '<genexpr>', '<listcomp>', '<dictcomp>', '<setcomp>'})
+_RESPONSE_OPTIONS = {
+    'response_model_include': 'include',
+    'response_model_exclude': 'exclude',
+    'response_model_by_alias': 'by_alias',
+    'response_model_exclude_unset': 'exclude_unset',
+    'response_model_exclude_defaults': 'exclude_defaults',
+    'response_model_exclude_none': 'exclude_none',
+}
 _IDENTIFIER = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 
@@ -37,6 +47,7 @@ class Router(APIRouter):
         self._pending_names: set[str] = set()
         # rpc_name -> wrapper
         self._registered: dict[str, object] = {}
+        self._options: dict[str, dict] = {}
 
     def bind(self, ephaptic: Ephaptic):
         """
@@ -45,7 +56,7 @@ class Router(APIRouter):
         self.ephaptic = ephaptic
         for rpc_name, func in self._registered.items():
             if rpc_name in ephaptic._exposed_functions: continue
-            ephaptic._exposed_functions[rpc_name] = func
+            ephaptic._exposed_functions.register(rpc_name, func, self._options[rpc_name])
 
     def _resolve_name(self, func: Callable, path: str, name: Optional[str]) -> str:
         if name: return name
@@ -114,34 +125,54 @@ class Router(APIRouter):
             if auth and active_user() is None:
                 raise ServiceError('Unauthorized', code='UNAUTHORIZED', status_code=401)
 
+        # Over HTTP, FastAPI has already run the dependencies by the time it calls the wrapper. Over RPC nobody has.
+        own_deps = list(kwargs.pop('dependencies', None) or [])
+        injected = [param for param in parameters(func) if is_injected(param)]
+        sig = inspect.signature(func) # for bypassing the @wraps
+        rpc_sig = sig.replace(parameters=[
+            param for param_name, param in sig.parameters.items()
+            if param_name not in {param.name for param in injected}
+        ])
+
+        async def _inject(stack: AsyncExitStack, args, kwargs) -> dict:
+            if not is_rpc(): return {}
+            app = self.ephaptic._app
+            resolver = Resolver(
+                stack=stack,
+                connection=getattr(_active_transport_ctx.get(), 'ws', None),
+                arguments=rpc_sig.bind_partial(*args, **kwargs).arguments,
+                overrides=getattr(app, 'dependency_overrides', None) or {},
+            )
+            for dep in route_dependencies(app, self, wrapper, own_deps):
+                if dep.dependency is not http_guard_dep: await resolver.run(dep)
+            return {param.name: await resolver.value(param) for param in injected}
+
         if inspect.isasyncgenfunction(func) or inspect.isgeneratorfunction(func):
             @wraps(func)
             async def wrapper(*args, **kwargs):
                 _pre()
-                if inspect.isasyncgenfunction(func):
-                    async for chunk in await self.ephaptic._async(func)(*args, **kwargs):
-                        yield chunk
-                else:
+                async with AsyncExitStack() as stack:
+                    kwargs.update(await _inject(stack, args, kwargs))
                     gen = await self.ephaptic._async(func)(*args, **kwargs)
+                    is_async_gen = inspect.isasyncgenfunction(func)
                     try:
-                        for chunk in gen:
+                        async for chunk in gen if is_async_gen else iterate_in_threads(gen):
                             yield chunk
                     finally:
-                        gen.close()
+                        await self.ephaptic._finalise_generator(gen, is_async_gen)
         else:
             @wraps(func)
             async def wrapper(*args, **kwargs):
                 _pre()
-                return await self.ephaptic._async(func)(*args, **kwargs)
-
-        deps = kwargs.pop('dependencies', [])
-        deps.append(Depends(http_guard_dep))
+                async with AsyncExitStack() as stack:
+                    kwargs.update(await _inject(stack, args, kwargs))
+                    return await self.ephaptic._async(func)(*args, **kwargs)
 
         self.add_api_route(
             path,
             wrapper,
             methods=methods,
-            dependencies=deps,
+            dependencies=[*own_deps, Depends(http_guard_dep)],
             **kwargs,
         )
 
@@ -151,9 +182,12 @@ class Router(APIRouter):
             name=rpc_name,
             rate_limit=limit,
             requires_login=auth,
-            hints=get_type_hints(func),
-            sig=inspect.signature(func), # for bypassing the @wraps
+            hints=get_type_hints(func, include_extras=True),
+            sig=rpc_sig,
+            response_model=kwargs.get('response_model'),
+            response_options={ours: kwargs[theirs] for theirs, ours in _RESPONSE_OPTIONS.items() if theirs in kwargs},
         )(wrapper)
+        self._options[rpc_name] = registry.options(rpc_name)
 
         return func
 

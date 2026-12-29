@@ -24,3 +24,5 @@ class FastAPIWebSocketTransport(WebSocketTransport):
             return await self.ws.receive_bytes()
         except (WebSocketDisconnect, RuntimeError):
             raise Transport.ConnectionClosed from None
+        except KeyError:
+            return b'' # a text frame. it can't be decoded, so it will be ignored like any other malformed frame

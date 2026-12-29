@@ -21,7 +21,6 @@ from ephaptic.transports.fastapi_ws import FastAPIWebSocketTransport
 from ephaptic.transports.websocket import StandaloneWebSocketTransport, WebSocketTransport
 from ephaptic.utils import UnsupportedIdentityError, identity_key, parse_limit
 
-from support import known_bug
 
 
 # --- Encodings ------------------------------------------------------------------
@@ -207,7 +206,6 @@ def test_an_unknown_option_names_the_valid_ones():
         Expose({})(requires_logon=True)
 
 
-@known_bug('the parsed limit replaces the original in the shared options, and is then parsed again', raises=ValueError)
 def test_a_configured_expose_decorator_can_be_reused():
     eph = Ephaptic()
     limited = eph.expose(rate_limit='5/m')

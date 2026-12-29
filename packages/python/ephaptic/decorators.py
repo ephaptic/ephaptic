@@ -8,7 +8,30 @@ M = TypeVar('M', bound=Type[pydantic.BaseModel])
 
 META_KEY = '_ephaptic_metadata'
 
-EXPOSE_OPTIONS = frozenset({'name', 'response_model', 'rate_limit', 'requires_login', 'hints', 'sig'})
+EXPOSE_OPTIONS = frozenset({'name', 'response_model', 'response_options', 'rate_limit', 'requires_login', 'hints', 'sig'})
+
+class FunctionRegistry(Dict[str, Callable]):
+    """
+    The exposed functions by name, and the options each name was exposed with.
+    The options belong to the name and not to the function, since one function can be exposed under several.
+    """
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._options: Dict[str, tuple] = {}
+
+    def register(self, name: str, func: Callable, options: Dict[str, Any]):
+        self[name] = func
+        self._options[name] = (func, options)
+
+    def options(self, name: str) -> Dict[str, Any]:
+        func, options = self._options.get(name, (None, {}))
+        if func is self[name]: return options
+        return getattr(self[name], META_KEY, {}) # it was assigned directly
+
+    def copy(self) -> 'FunctionRegistry':
+        copy = FunctionRegistry(self)
+        copy._options = dict(self._options)
+        return copy
 
 class Expose:
     def __init__(self, registry: Dict[str, Callable]):
@@ -24,6 +47,7 @@ class Expose:
         *,
         name: Optional[str] = None,
         response_model: Optional[type] = None,
+        response_options: Optional[dict[str, Any]] = None,
         rate_limit: Optional[str] = None,
         requires_login: bool = False,
         hints: Optional[dict[str, Any]] = None,
@@ -40,13 +64,17 @@ class Expose:
             )
 
         def inject(f: F) -> F:
-            self.registry[kwargs.get('name') or f.__name__] = f
+            name = kwargs.get('name') or f.__name__
 
-            if kwargs.get('rate_limit'): kwargs['rate_limit'] = parse_limit(kwargs['rate_limit'])
+            # Options which aren't given are taken over from an earlier @expose, so that stacking them never drops a `requires_login`.
+            meta = {**getattr(f, META_KEY, {}), **kwargs}
+            if kwargs.get('rate_limit'): meta['rate_limit'] = parse_limit(kwargs['rate_limit'])
 
-            meta = getattr(f, META_KEY, {})
-            meta.update(kwargs)
-            setattr(f, META_KEY, meta)
+            if isinstance(self.registry, FunctionRegistry): self.registry.register(name, f, meta)
+            else: self.registry[name] = f
+
+            try: setattr(f, META_KEY, meta)
+            except AttributeError: ... # e.g. bound methods
 
             return f
         
@@ -76,9 +104,7 @@ class Event:
         def inject(m: M) -> M:
             self.registry[kwargs.get('name') or m.__name__] = m
 
-            meta = getattr(m, META_KEY, {})
-            meta.update(kwargs)
-            setattr(m, META_KEY, meta)
+            setattr(m, META_KEY, {**vars(m).get(META_KEY, {}), **kwargs}) # `vars`, because a subclass is a different event
 
             return m
         

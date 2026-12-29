@@ -12,7 +12,7 @@ from ephaptic.client.client import EphapticClient
 from ephaptic.client.queue import AsyncQueue
 from ephaptic.errors import EphapticError
 
-from support import known_bug, settle, soon, until
+from support import settle, soon, until
 
 
 class Socket:
@@ -186,7 +186,6 @@ async def test_a_failed_handshake_is_a_typed_error(network):
     assert client.state == 'disconnected' and client.ws is None
 
 
-@known_bug('when the init frame cannot be sent the socket is forgotten without being closed, so it leaks')
 async def test_a_failed_handshake_closes_the_socket(network):
     client = EphapticClient('ws://server', auth=object()) # cannot be encoded
     assert (await failure(client.connect())).code == 'CONNECT_FAILED'
@@ -260,7 +259,6 @@ async def test_cancelling_a_call_without_a_timeout_ignores_its_reply(client, soc
     assert client._pending_calls == {} and not client._pending_streams
 
 
-@known_bug('with timeout=None, a cancelled call stays registered until the server replies')
 async def test_cancelling_a_call_without_a_timeout_releases_it(client, socket):
     client.timeout = None
     task = await start(client, socket, 'slow')
@@ -352,7 +350,6 @@ async def test_an_abandoned_stream_is_released(client, socket):
     assert not client._pending_streams
 
 
-@known_bug("ids restart with each connection, and an old stream releases its id even if that now belongs to a new connection's stream, which then waits forever")
 async def test_an_old_stream_does_not_release_a_stream_of_the_next_connection(client, socket, network):
     old_id, old = await open_stream(client, socket)
     network.resume.set()
@@ -560,7 +557,6 @@ async def test_once_runs_a_handler_a_single_time():
     assert client._once_wrappers == {} and client._once_by_wrapper == {}
 
 
-@known_bug('registering a handler twice with once() forgets the first registration, so off() only removes the second')
 async def test_off_removes_every_once_registration():
     client, received = EphapticClient('ws://server'), []
     handler = lambda: received.append(1)

@@ -19,7 +19,6 @@ from ephaptic import Ephaptic
 from ephaptic.cli import __main__ as cli
 from ephaptic.cli.__main__ import KT_resolve_type, TS_resolve_type, format_type, kt_literal, kt_name, validate
 
-from support import known_bug
 
 runner = CliRunner()
 
@@ -100,7 +99,6 @@ def test_schema_types(schema, ts, kt):
     assert (TS_resolve_type(schema), KT_resolve_type(schema)) == (ts, kt)
 
 
-@known_bug('a falsy constant is treated as if there were none')
 @pytest.mark.parametrize('value, expected', [(0, '0'), (False, 'false'), ('', '""')])
 def test_falsy_constants_keep_their_value(value, expected):
     schema = {'const': value, 'type': {int: 'integer', bool: 'boolean', str: 'string'}[type(value)]}
@@ -242,7 +240,6 @@ def test_an_unparsable_docstring_is_left_out(monkeypatch):
 
 def test_typescript_output():
     lines = lines_of(generate_from(SHOP, 'ts'))
-    close = validate('shop.close')
 
     start = lines.index('export interface Line {')
     assert lines[start:start + 4] == ['export interface Line {', 'item: Item;', 'note?: string | null;', '}']
@@ -252,7 +249,7 @@ def test_typescript_output():
         'order(line: Line, size: "s" | "l", times?: number, anything?: any): Promise<(Item)[]>;',
         'watch(empty: Empty): Promise<AsyncIterableIterator<Item>>;',
         'nothing(when: boolean): Promise<void>;',
-        f'{close}(): Promise<boolean>;',
+        '"shop.close"(): Promise<boolean>;',
         'order(line: Line, size: "s" | "l", times?: number, anything?: any): EphapticQuery<[Line, "s" | "l", number, any], (Item)[]>;',
         'nothing(when: boolean): EphapticQuery<[boolean], void>;',
     ): assert line in lines
@@ -275,7 +272,7 @@ def test_kotlin_output():
     assert lines[start - 1:start + 4] == ['@JsonClass(generateAdapter = true)', 'data class Line(', 'val item: Item,', 'val note: String? = null,', ')']
     for line in (
         'val price: Double? = null,', 'class Empty',
-        'data class `class`(val data: Item) : EphapticEvent()',
+        'data class `class`(val data: org.shop.Item) : EphapticEvent()',
         'suspend fun order(line: Line, size: String, times: Long?, anything: Any?): List<Item> {',
         'return client.request<List<Item>>("order", line, size, times, anything)',
         'fun watch(empty: Empty): kotlinx.coroutines.flow.Flow<Item> {', 'return client.stream<Item>("watch", empty)',
@@ -315,7 +312,6 @@ def test_kotlin_properties_keep_their_wire_name():
     assert 'val nothing: Any? = null,' in lines
 
 
-@known_bug('interfaces rename properties which are not identifiers, instead of quoting them like inline objects do, so they do not match the data')
 def test_typescript_properties_keep_their_wire_name():
     source = '''
     class Odd(pydantic.BaseModel):
@@ -327,7 +323,6 @@ def test_typescript_properties_keep_their_wire_name():
     assert '"a-b": number;' in lines_of(generate_from(source, 'ts'))
 
 
-@known_bug('TS_generate expects every definition to have a type, and every object to have properties', raises=KeyError)
 @pytest.mark.parametrize('definition', [
     'class Thing(enum.Enum): NUMBER = 1; TEXT = "b"',
     'class Thing(pydantic.RootModel[typing.Union[int, str]]): ...',
@@ -339,7 +334,6 @@ def test_typescript_supports_every_kind_of_definition(definition):
     assert 'things(): Promise<(Thing)[]>;' in lines_of(generate_from(source, 'ts'))
 
 
-@known_bug('Iterator is not recognised as a stream, and pydantic has no schema for it', raises=PydanticSchemaGenerationError)
 def test_an_iterator_is_a_stream():
     schema = schema_of('@client.expose\ndef numbers() -> typing.Iterator[int]: yield 1')
     assert schema['methods']['numbers']['stream'] is True
@@ -373,7 +367,6 @@ def test_dotenv_is_optional(monkeypatch):
     assert isinstance(cli.load_ephaptic('app:client'), Ephaptic)
 
 
-@known_bug('load_dotenv() searches upwards from the installed package, not from the project the CLI was started in')
 def test_the_env_file_of_the_project_is_loaded():
     Path('.env').write_text('EPHAPTIC_TEST_NAME=from_env\n')
     write_app('''
@@ -386,7 +379,6 @@ def test_the_env_file_of_the_project_is_loaded():
     assert list(json.loads(result.stdout)['methods']) == ['from_env']
 
 
-@known_bug('a package is mistaken for a schema file, because its directory exists', raises=IsADirectoryError)
 def test_the_variable_name_also_defaults_for_a_package():
     Path('shop').mkdir()
     write_app('client.expose(name="hi")(lambda: 1)', 'shop/__init__.py')
@@ -435,7 +427,6 @@ def test_writing_to_stdout_keeps_the_log_apart():
     assert 'Attempting to import' in result.stderr
 
 
-@known_bug('an unknown language prints "None" and succeeds')
 def test_an_unknown_language_is_refused():
     write_app('')
     assert runner.invoke(cli.app, ['generate', 'app:client', '-l', 'cobol', '-o', '-']).exit_code != 0
@@ -472,7 +463,6 @@ def test_watching_a_schema_file(watch, workdir):
     assert watch([[schema], [workdir / 'other.json']], str(schema), '-o', 'out.ts') == (2, [str(schema)])
 
 
-@known_bug('changes are reported with absolute paths, so they never match a schema which was given as a relative path')
 def test_watching_a_relative_schema_file(watch, workdir):
     Path('schema.json').write_text('{}')
     assert watch([[workdir / 'schema.json']], 'schema.json', '-o', 'out.ts')[0] == 2
@@ -494,7 +484,6 @@ def test_importing_the_entry_point_runs_nothing():
     assert entry.app is cli.app
 
 
-@known_bug('without a subcommand, generate() is called with the option declarations themselves instead of their defaults')
 def test_no_subcommand_means_generate():
     Path('schema.json').write_text('{}')
     bare, explicit = runner.invoke(cli.app, []), runner.invoke(cli.app, ['generate'])

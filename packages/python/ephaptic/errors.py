@@ -3,7 +3,7 @@ from typing import Any, Optional, Dict
 import pydantic
 
 # Reserved error codes which Ephaptic uses under the hood.
-RESERVED_CODES = {'INTERNAL', 'VALIDATION_ERROR', 'RETURN_VALIDATION_ERROR', 'RATELIMIT', 'NOT_FOUND'}
+RESERVED_CODES = {'INTERNAL', 'VALIDATION_ERROR', 'RETURN_VALIDATION_ERROR', 'RATELIMIT', 'NOT_FOUND', 'UNAUTHORIZED', 'HTTP_ONLY'}
 
 
 class ServiceError(Exception):
@@ -56,7 +56,7 @@ class ServiceError(Exception):
     def to_wire(self) -> Dict[str, Any]:
         data = self.data
         if isinstance(data, pydantic.BaseModel):
-            data = data.model_dump(mode='python')
+            data = data.model_dump(mode='python', by_alias=True)
         return {'code': self.code, 'message': self.message, 'data': data}
 
 

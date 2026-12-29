@@ -1,6 +1,7 @@
 import asyncio
 import redis.asyncio as redis
 import pydantic
+from pydantic.fields import FieldInfo
 import time
 import json
 import logging
@@ -8,12 +9,12 @@ import logging
 from .transports import Transport
 from .encodings.msgpack import MsgpackEncoding
 
-from .decorators import META_KEY, Expose, Event, IdentityLoader, ExceptionHandler, Error
+from .decorators import FunctionRegistry, Expose, Event, IdentityLoader, ExceptionHandler, Error
 
 from .ctx import _scope_ctx, _active_transport_ctx, _active_user_ctx
 
 from .errors import ServiceError, RatelimitExceededException
-from .utils import identity_key, UnsupportedIdentityError
+from .utils import identity_key, iterate_in_threads, stream_item, UnsupportedIdentityError
 
 logger = logging.getLogger('ephaptic')
 
@@ -71,15 +72,30 @@ class ConnectionManager:
 
     async def start_redis(self):
         if not self.redis: return
-        pubsub = self.redis.pubsub()
-        await pubsub.subscribe(CHANNEL_NAME)
-        async for message in pubsub.listen():
-            if message['type'] == 'message':
-                envelope = encoding.decode(message['data'])
-                targets = envelope.get('target_users', [])
-                await self._send(targets, envelope['message'])
+        failures = 0
+        while True:
+            pubsub = self.redis.pubsub()
+            try:
+                await pubsub.subscribe(CHANNEL_NAME)
+                async for message in pubsub.listen():
+                    failures = 0
+                    if message['type'] == 'message': await self._receive(message['data'])
+            except Exception as e:
+                logger.error("Lost the connection to Redis; broadcasts from other servers won't arrive until it is back: %s", e)
+            finally:
+                try: await pubsub.aclose()
+                except Exception: ...
+            await asyncio.sleep(min(30, 2 ** failures))
+            failures += 1
 
-_EXPOSED_FUNCTIONS = {}
+    async def _receive(self, data: bytes):
+        try:
+            envelope = encoding.decode(data)
+            await self._send(envelope.get('target_users', []), envelope['message'])
+        except Exception:
+            logger.warning("Discarding a malformed broadcast", exc_info=True)
+
+_EXPOSED_FUNCTIONS = FunctionRegistry()
 _EXPOSED_EVENTS = {}
 _EXCEPTION_HANDLERS: Dict[type, Callable] = {}
 _ERRORS: Dict[str, type] = {}
@@ -92,13 +108,14 @@ _LOCAL_RATELIMIT_CACHE: Dict[str, List] = {} # [hits, expire_at]
 _LAST_CACHE_CLEANUP = time.time() # for manual cleaning up of the cache
 
 class EphapticTarget:
-    def __init__(self, user_ids: list[str], manager: ConnectionManager):
+    def __init__(self, user_ids: list[str], manager: ConnectionManager, events: Optional[Dict[str, type]] = None):
         self.user_ids = user_ids
         self.manager = manager
+        self.events = events if events is not None else {}
 
     async def emit(self, event_instance: pydantic.BaseModel):
-        event_name = event_instance.__class__.__name__
-        payload = event_instance.model_dump(mode='python')
+        event_name = _event_name(self.events, type(event_instance))
+        payload = event_instance.model_dump(mode='python', by_alias=True)
         await self.manager.broadcast(
             self.user_ids,
             event_name,
@@ -111,6 +128,11 @@ class EphapticTarget:
             await self.manager.broadcast(self.user_ids, name, list(args), dict(kwargs))
         return emitter
     
+def _event_name(events: Dict[str, type], model: type) -> str:
+    """The name an event was registered under, which is the one the schema and so the typed clients use."""
+    names = [name for name, registered in events.items() if registered is model]
+    return names[0] if names and model.__name__ not in names else model.__name__
+
 def _set_identity_loader(f):
     global _IDENTITY_LOADER
     _IDENTITY_LOADER = f
@@ -126,8 +148,23 @@ http_identity_loader = IdentityLoader(_set_http_identity_loader)
 exception_handler = ExceptionHandler(_EXCEPTION_HANDLERS)
 error = Error(_ERRORS)
 
+def _default_value(hint, default):
+    """A default is coerced to its type where possible (e.g. `options: Options = {}`), but the caller isn't to blame if that fails."""
+    try: return pydantic.TypeAdapter(hint).validate_python(default)
+    except Exception: return default
+
+def _public_validation_errors(error: pydantic.ValidationError, names: Dict[str, str]) -> list:
+    """The errors, with the names of the parameters instead of the fields."""
+    details = json.loads(error.json(include_url=False))
+    for detail in details:
+        field, *rest = detail['loc']
+        detail['loc'] = [names.get(field, field), *rest]
+        if detail['type'] == 'missing' and not rest: # then the input is every argument
+            detail['input'] = {names.get(key, key): value for key, value in detail['input'].items()}
+    return details
+
 class Ephaptic:
-    _exposed_functions: Dict[str, Callable] = {}
+    _exposed_functions: FunctionRegistry
     _exposed_events: Dict[str, typing.Type[pydantic.BaseModel]]
     _exception_handlers: Dict[type, Callable]
     _errors: Dict[str, type]
@@ -244,8 +281,8 @@ class Ephaptic:
 
         async def _serve():
             async with websockets.serve(_handler, host, port):
-                if self.manager.redis:
-                    asyncio.create_task(self.manager.start_redis())
+                # this returns immediately without redis. if it has redis then it never does, just like the line below
+                await self.manager.start_redis()
                 await asyncio.Future() # run forever
 
         return _serve()
@@ -304,11 +341,11 @@ class Ephaptic:
     def to(self, *args):
         if len(args) == 1 and isinstance(args[0], list): targets = list(args[0])
         else: targets = list(args)
-        return EphapticTarget([identity_key(t) for t in targets], self.manager)
+        return EphapticTarget([identity_key(t) for t in targets], self.manager, self._exposed_events)
        
     async def emit(self, event_instance: pydantic.BaseModel):
-        event_name = event_instance.__class__.__name__
-        payload = event_instance.model_dump(mode='python')
+        event_name = _event_name(self._exposed_events, type(event_instance))
+        payload = event_instance.model_dump(mode='python', by_alias=True)
         transport: Transport = _active_transport_ctx.get()
         if not transport:
             raise RuntimeError(
@@ -443,6 +480,14 @@ class Ephaptic:
         registry_key = None
         tasks: "set[asyncio.Task]" = set()
 
+        async def receive() -> dict:
+            while True:
+                raw = await transport.receive()
+                try: data = encoding.decode(raw)
+                except Exception: data = None
+                if isinstance(data, dict): return data
+                logger.warning("Ignoring a malformed frame")
+
         def dispatch(data: dict):
             if data.get('type') == 'rpc':
                 task = asyncio.create_task(self._handle_rpc(transport, data, current_uid))
@@ -450,8 +495,7 @@ class Ephaptic:
                 task.add_done_callback(tasks.discard)
 
         try:
-            raw = await transport.receive()
-            init = encoding.decode(raw)
+            init = await receive()
 
             if init.get('type') == 'init':
                 loaded_uid = None
@@ -480,9 +524,7 @@ class Ephaptic:
                 dispatch(init)
 
             while True:
-                raw = await transport.receive()
-                data = encoding.decode(raw)
-                dispatch(data)
+                dispatch(await receive())
         except (asyncio.CancelledError, Transport.ConnectionClosed): ...
         except Exception:
             logger.exception("An ephaptic connection failed")
@@ -506,7 +548,7 @@ class Ephaptic:
                 return
 
             target_func = self._exposed_functions[func_name]
-            meta = getattr(target_func, META_KEY, {})
+            meta = self._exposed_functions.options(func_name)
 
             if meta.get('requires_login') and current_uid is None:
                 await self._encode_error(transport, call_id, {
@@ -525,12 +567,11 @@ class Ephaptic:
                     ip=transport.remote_addr,
                 )
 
-            hints = meta.get('hints') or typing.get_type_hints(target_func)
+            hints = meta.get('hints') or typing.get_type_hints(target_func, include_extras=True)
             sig = meta.get('sig') or inspect.signature(target_func)
 
             try:
                 bound = sig.bind(*args, **kwargs)
-                bound.apply_defaults()
             except TypeError as e:
                 await self._encode_error(transport, call_id, {
                     "code": "VALIDATION_ERROR",
@@ -544,22 +585,28 @@ class Ephaptic:
                 if param.kind in (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
             }
 
-            fields = {}
-            for name, param in sig.parameters.items():
+            # The fields are numbered because pydantic doesn't accept every parameter name, e.g. `_id`.
+            fields, values, names, final_arguments = {}, {}, {}, {}
+            for i, (name, param) in enumerate(sig.parameters.items()):
                 if name in variadic: continue
-                if name in hints:  fields[name] = (hints[name], param.default if param.default is not inspect.Parameter.empty else ...)
-                else:              fields[name] = (Any, param.default if param.default is not inspect.Parameter.empty else ...)
+                hint = hints.get(name, Any)
+                if name not in bound.arguments and not isinstance(param.default, FieldInfo):
+                    final_arguments[name] = _default_value(hint, param.default)
+                    continue
+                field = f'p{i}'
+                names[field] = name
+                fields[field] = (hint, param.default if param.default is not inspect.Parameter.empty else ...)
+                if name in bound.arguments: values[field] = bound.arguments[name]
 
-            DynamicInputModel = pydantic.create_model(f'DynamicInputModel_{func_name}', **fields)
+            DynamicInputModel = pydantic.create_model(
+                f'DynamicInputModel_{func_name}',
+                __config__=pydantic.ConfigDict(populate_by_name=True), # a parameter may have a Query(alias=...)
+                **fields,
+            )
 
             try:
-                validated_data = DynamicInputModel(
-                    **{k: v for k, v in bound.arguments.items() if k not in variadic}
-                )
-                final_arguments = {
-                    field_name: getattr(validated_data, field_name)
-                    for field_name in DynamicInputModel.model_fields.keys()
-                }
+                validated_data = DynamicInputModel(**values)
+                final_arguments.update({name: getattr(validated_data, field) for field, name in names.items()})
                 has_var_positional = any(
                     param.kind is inspect.Parameter.VAR_POSITIONAL
                     for param in sig.parameters.values()
@@ -577,7 +624,7 @@ class Ephaptic:
                 await self._encode_error(transport, call_id, {
                     "code": "VALIDATION_ERROR",
                     "message": "Input validation failed.",
-                    "data": json.loads(e.json(include_url=False)),
+                    "data": _public_validation_errors(e, names),
                 })
                 return
 
@@ -585,15 +632,17 @@ class Ephaptic:
             token_user = _active_user_ctx.set(current_uid)
             token_scope = _scope_ctx.set('rpc')
 
-            def validate(payload, expected, adapter=None):
-                if expected and expected is not inspect.Signature.empty and expected is not typing.Any:
-                    adapter = adapter or pydantic.TypeAdapter(expected)
-                    validated = adapter.validate_python(payload, from_attributes=True)
-                    return adapter.dump_python(validated, mode='python')
-                elif isinstance(payload, pydantic.BaseModel):
-                    # incase dev returned basemodel and forgot to set return type
-                    return payload.model_dump(mode='python')
-                else: return payload
+            dump_options = {'by_alias': True, **(meta.get('response_options') or {})}
+
+            def validate(payload, adapter: Optional[pydantic.TypeAdapter]):
+                # incase dev returned basemodel and forgot to set return type, the encoder will take care of it
+                if adapter is None: return payload
+                validated = adapter.validate_python(payload, from_attributes=True)
+                return adapter.dump_python(validated, mode='python', **dump_options)
+
+            def adapter_for(expected) -> Optional[pydantic.TypeAdapter]:
+                if not expected or expected is inspect.Signature.empty or expected is typing.Any: return None
+                return pydantic.TypeAdapter(expected)
 
             try:
                 result = await self._async(target_func)(*call_args, **call_kwargs)
@@ -604,47 +653,19 @@ class Ephaptic:
                 return_type = meta.get('response_model') or hints.get("return", typing.Any)
 
                 if is_async_gen or is_sync_gen:
-                    origin = typing.get_origin(return_type)
-                    origin_name = getattr(origin, '__name__', '')
-                    if origin in (typing.AsyncGenerator, typing.Generator, typing.AsyncIterable, typing.Iterable) or origin_name in ('AsyncGenerator', 'Generator', 'AsyncIterable', 'Iterable'):
-                        type_ = typing.get_args(return_type)[0] if typing.get_args(return_type) else typing.Any
-                    else: type_ = return_type
-
-                    if type_ and type_ is not inspect.Signature.empty and type_ is not typing.Any:
-                        adapter = pydantic.TypeAdapter(type_)
-                    else: adapter = None
-
                     try:
+                        adapter = adapter_for(stream_item(return_type)[1])
+
                         await transport.send(encoding.encode({
                             'id': call_id,
                             'stream': True,
                         }))
 
-                        if is_async_gen:
-                            async for chunk in result:
-                                chunk_data = validate(chunk, type_)
-                                await transport.send(encoding.encode({
-                                    'id': call_id,
-                                    'chunk': chunk_data,
-                                }))
-                        else:
-                            # can't use `await to_thread(next, gen)` directly because
-                            # coroutines use StopIteration internally to signal
-                            # completion and Python raises if it escapes an await.
-                            def next_(gen):
-                                try:
-                                    return next(gen), False
-                                except StopIteration:
-                                    return None, True
-
-                            while True:
-                                chunk, done = await asyncio.to_thread(next_, result)
-                                if done: break
-                                chunk_data = validate(chunk, type_)
-                                await transport.send(encoding.encode({
-                                    'id': call_id,
-                                    'chunk': chunk_data,
-                                }))
+                        async for chunk in result if is_async_gen else iterate_in_threads(result):
+                            await transport.send(encoding.encode({
+                                'id': call_id,
+                                'chunk': validate(chunk, adapter),
+                            }))
 
                         await transport.send(encoding.encode({
                             'id': call_id,
@@ -661,11 +682,9 @@ class Ephaptic:
                         await self._send_error(transport, call_id, e)
                         return
 
-                elif return_type and return_type is not inspect.Signature.empty and return_type is not typing.Any:
+                else:
                     try:
-                        adapter = pydantic.TypeAdapter(return_type)
-                        validated = adapter.validate_python(result, from_attributes=True)
-                        result = adapter.dump_python(validated, mode='python')
+                        result = validate(result, adapter_for(return_type))
                     except Exception as e:
                         # Should we really treat this separately?
                         # For input it's understandable, but for server responses it feels like a server issue.
@@ -678,8 +697,6 @@ class Ephaptic:
                             "data": None,
                         })
                         return
-                elif isinstance(result, pydantic.BaseModel):
-                    result = result.model_dump(mode='python')
 
                 await transport.send(encoding.encode({"id": call_id, "result": result}))
             finally:

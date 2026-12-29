@@ -38,7 +38,7 @@ class EphapticClient:
         # bound (CLT-STR-008).
         self._pending_streams: 'weakref.WeakValueDictionary[int, AsyncQueue]' = weakref.WeakValueDictionary()
         self._event_handlers: dict[str, set[callable]] = {}
-        self._once_wrappers: dict[tuple, Callable] = {}
+        self._once_wrappers: dict[tuple, list[Callable]] = {}
         # Reverse index, so a wrapper can be retired at dispatch without
         # searching every registration.
         self._once_by_wrapper: dict[Callable, tuple] = {}
@@ -112,7 +112,9 @@ class EphapticClient:
             try:
                 await self.ws.send(msgpack.dumps(payload))
             except Exception as e:
-                self.ws = None
+                ws, self.ws = self.ws, None
+                try: await ws.close()
+                except Exception: ...
                 self._set_state(DISCONNECTED)
                 raise EphapticError('CONNECT_FAILED', f'Could not initialise the connection: {e}') from None
 
@@ -204,8 +206,9 @@ class EphapticClient:
                 once_key = self._once_by_wrapper.get(handler)
                 if once_key is not None:
                     self._event_handlers.get(name, set()).discard(handler)
-                    self._once_wrappers.pop(once_key, None)
                     self._once_by_wrapper.pop(handler, None)
+                    self._once_wrappers[once_key].remove(handler)
+                    if not self._once_wrappers[once_key]: del self._once_wrappers[once_key]
                     if not self._event_handlers.get(name):
                         self._event_handlers.pop(name, None)
 
@@ -226,7 +229,11 @@ class EphapticClient:
                 return
 
             stream = AsyncQueue()
-            stream.on_abandon = lambda: self._pending_streams.pop(call_id, None)
+            # Ids start over with each connection, so by then the id may belong to another stream. Weak, like `_pending_streams`.
+            this = weakref.ref(stream)
+            def release():
+                if self._pending_streams.get(call_id) is this(): self._pending_streams.pop(call_id, None)
+            stream.on_abandon = release
             self._pending_streams[call_id] = stream
             future.set_result(stream)
 
@@ -312,8 +319,7 @@ class EphapticClient:
         handlers = self._event_handlers.get(event_name)
         if not handlers: return
         handlers.discard(func)
-        wrapper = self._once_wrappers.pop((event_name, func), None)
-        if wrapper is not None:
+        for wrapper in self._once_wrappers.pop((event_name, func), []):
             handlers.discard(wrapper)
             self._once_by_wrapper.pop(wrapper, None)
         if not handlers: self._event_handlers.pop(event_name, None)
@@ -323,7 +329,7 @@ class EphapticClient:
             def wrapper(*args, **kwargs):
                 return f(*args, **kwargs)
 
-            self._once_wrappers[(event_name, f)] = wrapper
+            self._once_wrappers.setdefault((event_name, f), []).append(wrapper)
             self._once_by_wrapper[wrapper] = (event_name, f)
             self._event_handlers.setdefault(event_name, set()).add(wrapper)
             return f
@@ -361,10 +367,8 @@ class EphapticClient:
             self._pending_calls.pop(call_id, None)
             raise EphapticError('DISCONNECTED', f"The connection closed before '{name}' could be sent: {e}") from None
 
-        if self.timeout is None:
-            return await future
-
         try:
+            if self.timeout is None: return await future
             return await asyncio.wait_for(asyncio.shield(future), timeout=self.timeout)
         except asyncio.TimeoutError:
             self._pending_calls.pop(call_id, None)

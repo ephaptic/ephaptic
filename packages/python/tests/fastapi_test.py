@@ -14,7 +14,7 @@ from ephaptic import Ephaptic, Router, ServiceError, active_user, is_http, is_rp
 from ephaptic.ephaptic import CHANNEL_NAME
 from ephaptic.utils import UnsupportedIdentityError
 
-from support import known_bug, open_connection, until
+from support import open_connection, until
 
 
 @pytest.fixture
@@ -49,6 +49,13 @@ def test_calls_over_the_websocket(eph, client):
         assert rpc(ws, 'whoami', call_id=7) == {'id': 7, 'result': 'alice'}
         assert list(eph.manager.active) == ['s:alice']
     assert eph.manager.active == {}
+
+
+def test_a_text_frame_is_ignored(eph, client):
+    eph.expose_all({'ping': lambda: 'pong'})
+    with client.websocket_connect('/_ephaptic') as ws:
+        ws.send_text('hello')
+        assert rpc(ws, 'ping') == {'id': 1, 'result': 'pong'}
 
 
 def test_a_custom_path_and_allowed_origins(app, client):
@@ -114,7 +121,6 @@ def test_a_service_error_becomes_an_http_response(eph, app, client):
     assert client.get('/later').headers['Retry-After'] == '9'
 
 
-@known_bug('an exception from the HTTP identity loader fails every request with a 500; over RPC, and in the TypeScript server, the caller becomes anonymous', raises=ValueError)
 def test_an_http_identity_loader_which_raises_leaves_the_request_anonymous(eph, client):
     router = eph.router()
     router.get('/whoami')(lambda: active_user())
@@ -125,7 +131,6 @@ def test_an_http_identity_loader_which_raises_leaves_the_request_anonymous(eph, 
     assert client.get('/whoami').json() is None
 
 
-@known_bug('an unusable HTTP identity fails with a 500 on rate limited routes; over RPC, and in the TypeScript server, the caller becomes anonymous', raises=UnsupportedIdentityError)
 def test_an_unusable_http_identity_leaves_the_request_anonymous(eph, client):
     router = eph.router()
     router.get('/limited', limit='5/m', name='limited')(lambda: 'ok')
@@ -349,7 +354,6 @@ class Account(Public):
     password: str
 
 
-@known_bug("a route's response_model only reaches FastAPI, so RPC callers receive the unfiltered object")
 async def test_response_model_also_filters_rpc_results(eph, client, router):
     @router.get('/me', response_model=Public)
     def me(): return Account(name='alice', password='hunter2')
@@ -359,7 +363,6 @@ async def test_response_model_also_filters_rpc_results(eph, client, router):
     assert await call(eph, 'me') == {'result': {'name': 'alice'}}
 
 
-@known_bug('Depends() parameters are ordinary arguments over RPC, so a caller can simply supply the value of the dependency')
 async def test_a_dependency_cannot_be_supplied_by_an_rpc_caller(eph, client, router):
     def current_user(request: Request): return request.headers.get('X-User')
 
@@ -371,7 +374,6 @@ async def test_a_dependency_cannot_be_supplied_by_an_rpc_caller(eph, client, rou
     assert (await call(eph, 'profile', 'admin', auth='alice')).get('result') != 'admin'
 
 
-@known_bug("each route appends its own guard to the caller's `dependencies` list, so routes sharing one inherit each other's login and rate limit")
 def test_routes_may_share_a_dependencies_list(eph, client, router):
     common = []
     router.get('/private', requires_login=True, dependencies=common)(lambda: 'private')
@@ -382,7 +384,6 @@ def test_routes_may_share_a_dependencies_list(eph, client, router):
     assert client.get('/public').status_code == 200
 
 
-@known_bug('the router iterates blocking generators on the event loop, which stalls every other connection while they work')
 async def test_blocking_generators_run_outside_of_the_event_loop_thread(eph, router):
     @router.get('/threads')
     def threads() -> typing.Generator[int, None, None]: yield threading.get_ident()

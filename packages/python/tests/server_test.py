@@ -1,6 +1,7 @@
 import asyncio
 import collections.abc
 import datetime
+import decimal
 import enum
 import logging
 import sys
@@ -21,7 +22,7 @@ from ephaptic import Ephaptic, ServiceError, active_user, connect, is_http, is_r
 from ephaptic.ephaptic import CHANNEL_NAME, ConnectionManager
 from ephaptic.errors import EphapticError
 
-from support import FakeTransport, known_bug, open_connection, settle, soon, until
+from support import FakeTransport, open_connection, settle, soon, until
 
 INTERNAL = {'code': 'INTERNAL', 'message': 'Internal server error.', 'data': None}
 
@@ -179,7 +180,6 @@ async def test_frames_of_an_unknown_type_are_ignored(eph):
         assert len(peer.transport.sent) == 1
 
 
-@known_bug('a frame which is not valid msgpack, or not a map, takes the whole connection down; the TypeScript server ignores it')
 @pytest.mark.parametrize('raw', [b'\xc1', msgpack.dumps([1, 2])])
 async def test_a_malformed_frame_does_not_end_the_connection(eph, raw):
     eph.expose_all({'ping': lambda: 'pong'})
@@ -307,8 +307,9 @@ async def test_a_result_of_the_wrong_type(eph, debug, message, capsys):
     assert 'ValidationError' in capsys.readouterr().err
 
 
-async def test_a_result_which_cannot_be_encoded_is_reported(eph):
-    eph.expose_all({'broken': lambda: object()})
+@pytest.mark.parametrize('value', [object(), [iter([1])]])
+async def test_a_result_which_cannot_be_encoded_is_reported(eph, value):
+    eph.expose_all({'broken': lambda: value})
     async with open_connection(eph) as peer:
         assert await peer.call('broken') == {'error': INTERNAL}
 
@@ -317,12 +318,13 @@ class Colour(enum.Enum):
     RED = 'red'
 
 
-@known_bug('types which pydantic (and the generated schema) support cannot be sent: results are dumped in python mode, and only dates and UUIDs have an encoder')
 @pytest.mark.parametrize('annotation, value, expected', [
     (Colour, Colour.RED, 'red'),
     (datetime.time, datetime.time(1, 2), '01:02:00'),
     (datetime.timedelta, datetime.timedelta(days=1), 'P1D'),
     (typing.Set[int], {1}, [1]),
+    (decimal.Decimal, decimal.Decimal('1.50'), '1.50'),
+    (typing.Set[bytes], {b'\xff'}, [b'\xff']),
 ])
 async def test_results_of_every_schema_type_are_serialised(eph, annotation, value, expected):
     eph.expose(name='get', response_model=annotation)(lambda: value)
@@ -330,7 +332,6 @@ async def test_results_of_every_schema_type_are_serialised(eph, annotation, valu
         assert await peer.call('get') == {'result': expected}
 
 
-@known_bug('the schema describes models by alias, but results are sent under the python field names')
 async def test_aliased_fields_are_sent_the_way_the_schema_describes_them(eph):
     class User(pydantic.BaseModel):
         first_name: str = pydantic.Field(alias='firstName')
@@ -342,7 +343,6 @@ async def test_aliased_fields_are_sent_the_way_the_schema_describes_them(eph):
         assert await peer.call('user') == {'result': {'firstName': 'Ada'}}
 
 
-@known_bug('defaults are validated as if the caller had sent them. Python 3.10 hides this, since it turns `x: int = None` into Optional[int]', condition=sys.version_info >= (3, 11))
 async def test_a_none_default_can_be_left_out(eph):
     @eph.expose
     def page(size: int = None): return size
@@ -351,7 +351,6 @@ async def test_a_none_default_can_be_left_out(eph):
         assert await peer.call('page') == {'result': None}
 
 
-@known_bug('pydantic does not accept field names with a leading underscore, so such a function can never be called')
 async def test_a_parameter_may_start_with_an_underscore(eph):
     @eph.expose
     def ignore(_unused: int): return 'ok'
@@ -360,7 +359,6 @@ async def test_a_parameter_may_start_with_an_underscore(eph):
         assert await peer.call('ignore', 1) == {'result': 'ok'}
 
 
-@known_bug('options are stored on the function itself, so exposing it a second time replaces the options of the first')
 async def test_a_function_exposed_twice_keeps_both_sets_of_options(eph):
     def report(): return 'numbers'
 
@@ -372,7 +370,14 @@ async def test_a_function_exposed_twice_keeps_both_sets_of_options(eph):
         assert 'error' in await peer.call('private_report')
 
 
-@known_bug('options are stored on the function itself, which a bound method does not allow', raises=AttributeError)
+async def test_a_function_can_be_assigned_to_the_registry_directly(eph):
+    def report(): return 'numbers'
+    eph.expose(name='private', requires_login=True)(report)
+    eph._exposed_functions['private'] = lambda: 'public' # a different function, which the options weren't meant for
+    async with open_connection(eph) as peer:
+        assert await peer.call('private') == {'result': 'public'}
+
+
 async def test_a_bound_method_can_be_exposed(eph):
     class Service:
         def ping(self): return 'pong'
@@ -380,6 +385,44 @@ async def test_a_bound_method_can_be_exposed(eph):
     eph.expose(Service().ping)
     async with open_connection(eph) as peer:
         assert await peer.call('ping') == {'result': 'pong'}
+
+
+async def test_a_second_expose_never_drops_a_login_by_accident(eph):
+    def report(): return 'numbers'
+    eph.expose(requires_login=True)(report)
+    eph.expose(name='alias')(report) # doesn't mention the login, so it keeps it
+    async with open_connection(eph) as peer:
+        assert (await peer.call('alias'))['error']['code'] == 'UNAUTHORIZED'
+
+
+async def test_validation_errors_name_the_parameter(eph):
+    @eph.expose
+    def f(_id: int, name: str = pydantic.Field(alias='fullName')): return [_id, name]
+    async with open_connection(eph) as peer:
+        assert (await peer.call('f', 'x', 'bob'))['error']['data'][0]['loc'] == ['_id']
+        assert await peer.call('f', 1, 'bob') == {'result': [1, 'bob']}
+        missing, = (await peer.call('f', 1))['error']['data']
+        assert (missing['loc'], missing['input']) == (['fullName'], {'_id': 1})
+
+
+async def test_constraints_and_defaults(eph):
+    class Options(pydantic.BaseModel): size: int = 3
+
+    @eph.expose
+    def f(n: typing.Annotated[int, pydantic.Field(gt=0)], options: Options = {}, limit: int = pydantic.Field(5)):
+        return [n, options.size, limit]
+    async with open_connection(eph) as peer:
+        assert (await peer.call('f', 0))['error']['data'][0]['type'] == 'greater_than'
+        assert await peer.call('f', 1) == {'result': [1, 3, 5]}
+
+
+async def test_renamed_events_reach_the_caller_under_their_registered_name(eph):
+    renamed = eph.event(name='renamed')(type('Original', (Notification,), {}))
+    @eph.expose
+    async def go(): await eph.emit(renamed(message='hi'))
+    async with open_connection(eph) as peer:
+        await peer.call('go')
+        assert [e['name'] for e in peer.events] == ['renamed']
 
 
 # --- Streams --------------------------------------------------------------------
@@ -511,7 +554,6 @@ async def test_hanging_up_finalises_running_generators(eph):
         assert not any('done' in f or 'error' in f for f in peer.transport.sent)
 
 
-@known_bug('Iterator and AsyncIterator are not recognised as streams, so every chunk is validated against the iterator type itself')
 @pytest.mark.parametrize('annotation', [typing.Iterator[int], typing.AsyncIterator[int], collections.abc.Iterator[int]])
 async def test_a_generator_may_be_annotated_as_an_iterator(eph, annotation):
     eph.expose(name='numbers', hints={'return': annotation})(lambda: (n for n in (1, 2)))
@@ -718,7 +760,6 @@ async def test_a_dead_connection_does_not_stop_a_broadcast(eph):
         assert dead.events == [] and alive.events == [event('ping')]
 
 
-@known_bug('emit() uses the name of the class, while the schema (and so the typed client) uses the registered name')
 async def test_a_renamed_event_is_sent_under_its_registered_name(eph):
     renamed = eph.event(name='renamed')(type('Original', (Notification,), {}))
     async with open_connection(eph, auth='alice') as alice:
@@ -772,7 +813,50 @@ async def test_with_redis_a_broadcast_reaches_users_on_other_servers(redis_broke
     for listener in listeners: listener.cancel()
 
 
-@known_bug('one undecodable message on the channel ends the listener, and that server never receives a broadcast again')
+async def test_the_listener_reconnects_when_redis_goes_away(redis_broker, monkeypatch):
+    real_sleep, delays = asyncio.sleep, []
+    async def sleep(seconds):
+        if seconds >= 1: delays.append(seconds)
+        await real_sleep(0 if seconds >= 1 else seconds)
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+
+    eph = Ephaptic.from_app(FastAPI(), redis_url='redis://fake')
+    eph.identity_loader(lambda auth: auth)
+    listener = asyncio.create_task(eph.manager.start_redis())
+    await until(lambda: redis_broker.subscribers.get(CHANNEL_NAME))
+    lost, = redis_broker.subscribers[CHANNEL_NAME]
+    redis_broker.drop_subscribers()
+    await until(lambda: redis_broker.subscribers.get(CHANNEL_NAME) not in ([], [lost]))
+    assert delays == [1]
+
+    async with open_connection(eph, auth='alice') as alice:
+        await until(lambda: eph.manager.active)
+        await eph.to('alice').ping()
+        await alice.transport.wait(lambda f: f == event('ping'))
+    listener.cancel()
+
+
+async def test_the_listener_survives_redis_being_down_at_startup(monkeypatch):
+    attempts, delays = [], []
+
+    class Down:
+        async def subscribe(self, channel):
+            attempts.append(channel)
+            raise ConnectionError('refused')
+        async def aclose(self): raise ConnectionError('refused')
+
+    class Stop(BaseException): ...
+    async def sleep(seconds):
+        delays.append(seconds)
+        if len(delays) == 7: raise Stop
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+
+    manager = ConnectionManager()
+    manager.redis = type('Redis', (), {'pubsub': lambda self: Down()})()
+    with pytest.raises(Stop): await manager.start_redis()
+    assert delays == [1, 2, 4, 8, 16, 30, 30] and len(attempts) == 7
+
+
 async def test_a_malformed_redis_message_does_not_stop_the_listener(redis_broker):
     manager = ConnectionManager()
     manager.init_redis('redis://fake')

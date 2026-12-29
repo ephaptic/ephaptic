@@ -1,4 +1,7 @@
+import asyncio
 import re
+import typing
+import collections.abc as abc
 
 _UNITS = {
     'seconds': 1, 'second': 1, 'secs': 1, 'sec': 1, 's': 1,
@@ -39,7 +42,7 @@ class UnsupportedIdentityError(TypeError):
 
     def __init__(self, identity):
         super().__init__(
-            f"An identity of type {type(identity).__name__!r} cannot be reduced to a key."
+            f"An identity of type {type(identity).__name__!r} cannot be reduced to a key. "
              "Return a string, integer, or UUID from the identity loader."
         )
 
@@ -58,3 +61,28 @@ def identity_key(identity) -> str:
         return 'u:' + str(identity)
 
     raise UnsupportedIdentityError(identity)
+
+
+_STREAMS = (abc.AsyncGenerator, abc.Generator, abc.AsyncIterator, abc.Iterator, abc.AsyncIterable, abc.Iterable)
+
+def stream_item(annotation) -> tuple[bool, typing.Any]:
+    """Whether the return annotation describes a stream, and the type of its chunks."""
+    if typing.get_origin(annotation) is typing.Annotated: annotation = typing.get_args(annotation)[0]
+    origin = typing.get_origin(annotation) or annotation
+    if not any(origin is stream for stream in _STREAMS): return False, annotation
+    args = typing.get_args(annotation)
+    return True, args[0] if args else typing.Any
+
+
+async def iterate_in_threads(gen):
+    """Iterate a blocking generator without blocking the event loop."""
+    # can't use `await to_thread(next, gen)` directly because coroutines use StopIteration internally
+    # to signal completion and Python raises if it escapes an await.
+    def next_():
+        try: return next(gen), False
+        except StopIteration: return None, True
+
+    while True:
+        chunk, done = await asyncio.to_thread(next_)
+        if done: return
+        yield chunk

@@ -37,12 +37,14 @@ class FastAPIAdapter:
 
             @asynccontextmanager
             async def ephaptic_lifespan_wrapper(app):
-                asyncio.create_task(manager.start_redis())
-
-                if lifespan:
-                    async with lifespan(app) as state:
-                        yield state
-                else:
-                    yield
+                listener = asyncio.create_task(manager.start_redis())
+                try:
+                    if lifespan:
+                        async with lifespan(app) as state:
+                            yield state
+                    else:
+                        yield
+                finally:
+                    listener.cancel()
 
             app.router.lifespan_context = ephaptic_lifespan_wrapper

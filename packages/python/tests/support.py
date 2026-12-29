@@ -4,17 +4,11 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import msgpack
-import pytest
 
 from ephaptic.transports import Transport
 
 # only a guard against a hanging test, nothing should ever get near it
 TIMEOUT = 5
-
-
-def known_bug(reason, raises=AssertionError, condition=True):
-    """The test describes the right behaviour, and production code doesn't do that yet."""
-    return pytest.mark.xfail(condition, reason=reason, raises=raises, strict=True)
 
 
 async def soon(awaitable):
@@ -148,6 +142,10 @@ class FakeBroker:
         for queue in self.subscribers.get(channel, []):
             queue.put_nowait({'type': 'message', 'channel': channel.encode(), 'data': data})
 
+    def drop_subscribers(self):
+        for queue in self.subscribers.get('ephaptic:broadcast', []):
+            queue.put_nowait(ConnectionError('Redis went away'))
+
 
 class FakeRedis:
     def __init__(self, broker):
@@ -173,7 +171,14 @@ class FakePubSub:
         self.queue.put_nowait({'type': 'subscribe', 'channel': channel.encode(), 'data': 1})
 
     async def listen(self):
-        while True: yield await self.queue.get()
+        while True:
+            item = await self.queue.get()
+            if isinstance(item, Exception): raise item
+            yield item
+
+    async def aclose(self):
+        for queues in self.broker.subscribers.values():
+            if self.queue in queues: queues.remove(self.queue)
 
 
 class FakePipeline:

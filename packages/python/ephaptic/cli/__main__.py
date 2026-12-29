@@ -9,7 +9,7 @@ import docstring_parser
 from pydantic import TypeAdapter
 
 from ephaptic import Ephaptic
-from ephaptic.decorators import META_KEY
+from ephaptic.utils import stream_item
 
 from typing import Any, Dict, List
 
@@ -79,6 +79,7 @@ def format_type(tp) -> str:
     if tp is inspect.Parameter.empty or tp is inspect.Signature.empty: return ''
     if tp is None or tp is type(None): return 'None'
     if tp is typing.Any: return 'Any'
+    if typing.get_origin(tp) is typing.Annotated: return format_type(typing.get_args(tp)[0])
 
     origin = typing.get_origin(tp)
     args = typing.get_args(tp)
@@ -178,7 +179,7 @@ def load_schema(input_path: str | Path):
 
 def load_ephaptic(import_name: str) -> Ephaptic:
     try:
-        from dotenv import load_dotenv; load_dotenv()
+        from dotenv import find_dotenv, load_dotenv; load_dotenv(find_dotenv(usecwd=True))
     except: ...
 
     sys.path.insert(0, os.getcwd())
@@ -210,7 +211,7 @@ def load_ephaptic(import_name: str) -> Ephaptic:
 
 def TS_resolve_type(schema: Dict[str, Any]) -> str:
     if not schema: return 'any'
-    if schema.get('const'): return json.dumps(schema['const'])
+    if 'const' in schema: return json.dumps(schema['const'])
     if schema.get('$ref'): return validate(schema['$ref'].split('/').pop() or 'any')
     if schema.get('enum'): return ' | '.join([json.dumps(val) for val in schema['enum']])
     if schema.get('anyOf'):
@@ -252,10 +253,10 @@ def TS_generate(data: dict):
 
     for name, schema in data.get('definitions', {}).items():
         name = validate(name)
-        if schema['type'] == 'object':
+        if schema.get('type') == 'object' and 'properties' in schema:
             lines.append(f'export interface {name} {{')
             lines.extend([
-                f"  {validate(prop_name)}{'' if prop_name in schema.get('required', []) else '?'}: {TS_resolve_type(prop_schema)};"
+                f"  {key_name(prop_name)}{'' if prop_name in schema.get('required', []) else '?'}: {TS_resolve_type(prop_schema)};"
                 for prop_name, prop_schema in schema['properties'].items()
             ])
             lines.append('}')
@@ -266,7 +267,7 @@ def TS_generate(data: dict):
 
     lines.append('export interface EphapticEvents {')
     lines.extend([
-        f" {validate(event_name)}: {TS_resolve_type(event_schema)};"
+        f"  {key_name(event_name)}: {TS_resolve_type(event_schema)};"
         for event_name, event_schema in data.get('events', {}).items()
     ])
     lines.append('}')
@@ -298,7 +299,7 @@ def TS_generate(data: dict):
             return_type = f'AsyncIterableIterator<{return_type}>'
 
         lines.extend(_doc_comment(method_data, '  ', '@returns'))
-        lines.append(f"  {validate(method_name)}({', '.join(args)}): Promise<{return_type}>;")
+        lines.append(f"  {key_name(method_name)}({', '.join(args)}): Promise<{return_type}>;")
 
     lines.append('')
     lines.append('  queries: {')
@@ -315,7 +316,7 @@ def TS_generate(data: dict):
         
         return_type = TS_resolve_type(method_data['return']) if method_data.get('return') else 'void'
 
-        lines.append(f"     {validate(method_name)}({', '.join(args)}): EphapticQuery<[{', '.join(arg_types)}], {return_type}>;")
+        lines.append(f"     {key_name(method_name)}({', '.join(args)}): EphapticQuery<[{', '.join(arg_types)}], {return_type}>;")
 
     lines.append('  };')
 
@@ -342,7 +343,7 @@ def TS_generate(data: dict):
 
 def KT_resolve_type(schema: Dict[str, Any]) -> str:
     if not schema: return 'Any?'
-    if schema.get('const'):
+    if 'const' in schema:
         val = schema['const']
         if isinstance(val, bool): return 'Boolean' # bool is a subclass of int, so check it first
         if isinstance(val, str): return 'String'
@@ -423,11 +424,16 @@ def KT_generate(data: dict, package_name: str):
             lines.append(f'typealias {name} = {KT_resolve_type(schema)}')
             lines.append('')
 
+    def event_type(schema: dict) -> str:
+        # The event class has the same name as its model, which it would refer to if this wasn't qualified.
+        resolved = KT_resolve_type(schema)
+        return f'{package_name}.{resolved}' if schema.get('$ref') else resolved
+
     events = data.get('events', {})
     if events:
         lines.append('sealed class EphapticEvent {')
         lines.extend([
-            f"  data class {kt_name(event_name)}(val data: {KT_resolve_type(event_schema)}) : EphapticEvent()"
+            f"  data class {kt_name(event_name)}(val data: {event_type(event_schema)}) : EphapticEvent()"
             for event_name, event_schema in events.items()
         ])
         lines.append('}')
@@ -514,6 +520,8 @@ def calculate_language(lang: str, output: Path):
     }
 
     if lang in map: lang = map[lang]
+    if lang not in ('json', 'ts', 'kt'):
+        raise ValueError(f"Unknown language '{lang}'. Use one of json, typescript (ts) or kotlin (kt), or an output path which ends in .json, .ts or .kt.")
 
     if output is None:
         match lang:
@@ -561,9 +569,12 @@ def generate(
     lang: str = typer.Option(None, '--lang', '-l', help="Output language ('json', 'kotlin', 'kt', 'typescript', 'ts') (default: autodetected from output path)"),
     package_name: str = typer.Option('com.example.app', '--package-name', '-p', help="Package name (required for Kotlin)")
 ):
-    lang, output = calculate_language(lang, output)
+    try: lang, output = calculate_language(lang, output)
+    except ValueError as e:
+        typer.secho(f"[ERROR] {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2)
 
-    is_schema = Path(source).exists()
+    is_schema = Path(source).is_file()
     if is_schema:
         source = Path(source)
 
@@ -576,7 +587,7 @@ def generate(
         run_subprocess()
 
         for changes in watchfiles.watch(source if is_schema else cwd):
-            if (is_schema and any(Path(f) == source for _, f in changes)) or (any(f.endswith('.py') for _, f in changes)):
+            if (is_schema and any(Path(f).resolve() == source.resolve() for _, f in changes)) or (any(f.endswith('.py') for _, f in changes)):
                 typer.secho("Detected changes, regenerating...")
                 run_subprocess()
 
@@ -597,9 +608,9 @@ def generate(
         if ephaptic._exposed_functions: log(_header("Functions"))
 
         for name, func in ephaptic._exposed_functions.items():
-            meta = getattr(func, META_KEY, {})
+            meta = ephaptic._exposed_functions.options(name)
 
-            hints = meta.get('hints') or typing.get_type_hints(func)
+            hints = meta.get('hints') or typing.get_type_hints(func, include_extras=True)
             sig = meta.get('sig') or inspect.signature(func)
 
             is_async = inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func)
@@ -636,15 +647,7 @@ def generate(
 
             return_hint = meta.get('response_model') or hints.get("return", typing.Any)
         
-            stream = False
-            origin = typing.get_origin(return_hint)
-            origin_name = getattr(origin, '__name__', '')
-            if origin in (typing.AsyncGenerator, typing.Generator, typing.AsyncIterable, typing.Iterable) or origin_name in ('AsyncGenerator', 'Generator', 'AsyncIterable', 'Iterable'):
-                stream = True
-                type_ = typing.get_args(return_hint)
-                return_hint = type_[0] if type_ else typing.Any
-
-            method_schema['stream'] = stream
+            method_schema['stream'], return_hint = stream_item(return_hint)
 
             if return_hint and return_hint is not type(None) and return_hint is not typing.Any:
                 adapter = TypeAdapter(return_hint)
@@ -693,8 +696,6 @@ def generate(
 
     generate_output(lang, schema_output, package_name, output)
 
-click = typer.main.get_command(app)
-
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context, version: bool = typer.Option(False, "--version", help="Show version and exit")):
     if version:
@@ -703,7 +704,10 @@ def main(ctx: typer.Context, version: bool = typer.Option(False, "--version", he
         raise typer.Exit()
 
     if ctx.invoked_subcommand is None:
-        ctx.invoke(generate)
+        command = ctx.command.get_command(ctx, 'generate')
+        with command.make_context('generate', [], parent=ctx) as generate_ctx: command.invoke(generate_ctx)
+
+click = typer.main.get_command(app) # for the docs. it has to come after everything is registered
 
 if __name__ == "__main__":
     app()
