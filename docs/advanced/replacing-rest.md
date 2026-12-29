@@ -15,7 +15,7 @@ class User(BaseModel):
     username: str
     email: Optional[str] = None
 
-# now have a function that returns a user by username
+# now have a function that returns a user by ID
 userRouter = APIRouter(prefix='/users')
 
 @userRouter.get('/{id}')
@@ -69,7 +69,7 @@ Or, if you manage to get through the convoluted stack involving:
 
 (and even then you don't get instant type updating with something like file watchers)
 
-Then... well done to you. But it's way more complex, with more config files, tool friction, points of failure, and the syntax is still going to be verbose than it needs to be.
+Then... well done to you. But it's way more complex, with more config files, tool friction, points of failure, and the syntax is still going to be more verbose than it needs to be.
 
 Ephaptic does all of this at once under one tool.
 
@@ -109,7 +109,7 @@ ephaptic.include(userRouter) # binds + mounts the router in one call
 
 You'd also have this command running (watcher):
 ```console
-$ uv run ephaptic generate src.app:ephaptic -o ../frontend/src/lib/schema.d.ts
+$ uv run ephaptic generate src.app:ephaptic -o ../frontend/src/lib/schema.d.ts --watch
 ```
 
 ```typescript
@@ -139,5 +139,5 @@ const user = await getUser('hi'); // use input string 'hi' instead of a number, 
 // or:
 console.log(user.nonexistentproperty);
 // again will yell at you
-// even the second you write that dot, your IDE autocomplete will show all the possible properties (and their types and docstrings)
+// even the second you write that dot, your IDE autocomplete will show all the possible properties (and their types)
 ```

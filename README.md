@@ -80,11 +80,12 @@ async def add(num1: int, num2: int) -> int:
 
 Yep, it's really that simple.
 
-But what if your code throws an error? No sweat — it surfaces on the frontend as a typed error you can `catch`. Raise a `ServiceError` for structured, typed errors (carrying a `code`, `message`, and `data`), or let ephaptic turn unexpected exceptions into a safe, generic error (details stay on the server unless you opt into debug mode). See the [error handling docs](https://ephaptic.github.io/ephaptic/tutorial/errors).
+But what if your code throws an error? No sweat — it surfaces on the frontend as a typed error you can <code>catch</code>. Raise a <code>ServiceError</code> for structured, typed errors (carrying a <code>code</code>, <code>message</code>, and <code>data</code>), or let ephaptic turn unexpected exceptions into a safe, generic error (details stay on the server unless you opt into debug mode). See the <a href="https://ephaptic.github.io/ephaptic/tutorial/errors">error handling docs</a>.
 
 And, want to say something to the frontend?
 
 ```python
+@ephaptic.event # so it shows up in the generated types
 class Notification(BaseModel):
     message: str
     priority: Literal["high", "low", "default"]
@@ -92,7 +93,7 @@ class Notification(BaseModel):
 await ephaptic.to(user1, user2).emit(Notification(message="Hello, world!", priority="high"))
 ```
 
-To create a schema of your RPC endpoints (pass `--watch` to auto-regenerate on file changes):
+To create a schema of your RPC endpoints (pass <code>--watch</code> to auto-regenerate on file changes):
 
 ```shell
 $ ephaptic generate src.app:ephaptic -o schema.json
@@ -109,9 +110,7 @@ Pydantic is entirely supported. It's validated for arguments, it's auto-serializ
 To receive authentication objects and handle them:
 
 ```python
-from ephaptic import identity_loader
-
-@identity_loader
+@ephaptic.identity_loader
 async def load_identity(auth): # You can use synchronous functions here too.
     jwt = auth.get("token")
     if not jwt: return None # unauthorized
@@ -119,7 +118,7 @@ async def load_identity(auth): # You can use synchronous functions here too.
     return user_id
 ```
 
-From here, you can use <code>ephaptic.active_user()</code> within any exposed function, and it will give you the current active user ID / whatever else your identity loading function returns. (This is also how <code>ephaptic.to</code> works.)
+From here, you can use <code>active_user()</code> (<code>from ephaptic import active_user</code>) within any exposed function, and it will give you the user ID your identity loading function returned. That has to be a string, integer, boolean or UUID; anything else is treated as not logged in. (This is also how <code>ephaptic.to</code> works.)
 
 </details>
 
@@ -156,7 +155,7 @@ You can even send auth objects to the server for identity loading.
 const client = connect({ url: '...', auth: { token: window.localStorage.getItem('jwtToken') } })
 ```
 
-And you can load types, too (pass `--watch` to auto-reload on changes):
+And you can load types, too (pass <code>--watch</code> to auto-reload on changes):
 
 ```shell
 $ ephaptic generate ./schema.json -o schema.d.ts
@@ -164,7 +163,7 @@ $ ephaptic generate ./schema.json -o schema.d.ts
 
 ```typescript
 import { connect } from "@ephaptic/client";
-import { type EphapticService } from './schema';
+import type { EphapticService } from './schema';
 
 const client = connect(...) as EphapticService;
 ```
@@ -183,10 +182,6 @@ const client = connect(...);
 </details>
 
 See more in the [docs](https://ephaptic.github.io/ephaptic/tutorial).
-
-## Conformance
-
-Ephaptic's wire protocol is specified in [`specs/SERVER.md`](https://github.com/ephaptic/ephaptic/blob/main/specs/SERVER.md) and [`specs/CLIENT.md`](https://github.com/ephaptic/ephaptic/blob/main/specs/CLIENT.md). Each package ships a `CONFORMANCE.md` recording exactly which requirements it satisfies, which it does not, and why.
 
 ## [License](https://github.com/ephaptic/ephaptic/blob/main/LICENSE)
 

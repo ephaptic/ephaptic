@@ -37,17 +37,17 @@ Let's use it.
 
         const client = connect() as EphapticService;
 
-        // [NOTE]: Svelte Query v5 requires you to pass a function first, for reactivity.
+        // [NOTE]: Svelte Query v6 requires you to pass a function first, for reactivity.
         const todos = createQuery(() => client.queries.getTodos()); // You can also pass arguments, the same way you normally would. (No `{ }` here, or the query options never get returned!)
     </script>
 
-    {#if $todos.isPending}
+    {#if todos.isPending}
         Loading...
-    {:else if $todos.error}
+    {:else if todos.error}
         Oops!
     {:else}
         <ul>
-            {#each $todos.data as t}
+            {#each todos.data as t}
                 <li>{t.title}</li>
             {/each}
         </ul>

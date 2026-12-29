@@ -15,7 +15,7 @@ If you use an agent (Codex, Claude, Copilot, Antigravity) to generate code:
 
 ## Development Setup
 
-Ephaptic is a monorepo containing both Python and JavaScript packages.
+Ephaptic is a monorepo containing Python, JavaScript/TypeScript, and Kotlin packages.
 
 1.  **Clone the repo:**
     ```bash
@@ -24,7 +24,7 @@ Ephaptic is a monorepo containing both Python and JavaScript packages.
     ```
 
 2.  **The Golden Rule:**
-    Before submitting a PR, you should run the test suite. We have a unified script that handles Python unit tests, JS unit tests, and full integration tests.
+    Before submitting a PR, you should run the test suite. We have a unified script that handles Python unit tests, JS unit tests, and full integration tests (but not the Kotlin client).
     ```bash
     $ ./tests.sh
     ```

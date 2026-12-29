@@ -13,12 +13,11 @@ Obviously, we don't wait for the full LLM response before sending it to the user
 This is what we have learnt how to do so far in Ephaptic:
 
 ```python
-from ephaptic import expose
 from openai import AsyncOpenAI
 
 llm = AsyncOpenAI() # named `llm` so it doesn't get mixed up with the ephaptic `client` on the frontend
 
-@expose
+@ephaptic.expose
 async def ai_response(message: str) -> str:
     completion = await llm.chat.completions.create(
         model = 'llm-1-pro',
@@ -66,7 +65,7 @@ Now, we need to yield each token.
 Let's update the function:
 
 ```python
-@expose
+@ephaptic.expose
 async def ai_response(message: str) -> typing.AsyncGenerator[str, None]:
     stream = await llm.chat.completions.create(
         model = 'llm-1-pro',
@@ -102,6 +101,6 @@ for await (const chunk of stream) {
 
 It's not just strings that we can stream, however.
 
-We can also stream complex objects, such as your Pydantic models, or really anything JSON-serializable. And, the type generator also supports this.
+We can also stream complex objects, such as your Pydantic models, or really anything a normal function can return. And, the type generator also supports this.
 
 In your `for await (const x of stream) { ... }` block, your editor will know that the variable `x` is of whatever type you defined it as in Pydantic.
