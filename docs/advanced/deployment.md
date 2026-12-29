@@ -1,3 +1,5 @@
+# Deployment
+
 If you're going to production, you obviously can't connect to `localhost:8000` on your site.
 
 You'll need to connect to the backend part of your site, from the frontend.
@@ -79,8 +81,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        # (no WebSocket upgrade headers here: only /_ephaptic below needs them)
 
         proxy_read_timeout 300s;
     }
@@ -144,7 +145,7 @@ services:
   backend:
     build: ./backend
     depends_on:
-      redis
+      - redis
     environment:
       REDIS_URL_BASE: "redis://redis:6379"
     expose:

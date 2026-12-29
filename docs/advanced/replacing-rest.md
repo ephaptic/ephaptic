@@ -1,4 +1,4 @@
-# Replacing Rest
+# Replacing REST
 
 Why would you even want to use Ephaptic instead of just using standard old REST? Well, it's all about DX (and type-safety!)
 
@@ -56,7 +56,7 @@ async function getUser(id: number): Promise<User> {
         // FINALLY we got the user
         return data as User;
     } catch (err: any) {
-        throw new Error(err.message || 'unepxcted network error :(');
+        throw new Error(err.message || 'unexpected network error :(');
     }
 }
 ```

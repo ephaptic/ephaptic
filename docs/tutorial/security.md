@@ -1,3 +1,5 @@
+# Authentication
+
 We've covered a lot so far, but we still don't know *who* is sending these requests.
 
 To solve this, let's use a simple login system with <abbr title="JSON Web Tokens">JWTs</abbr>.
@@ -11,7 +13,7 @@ $ uv add pyjwt
 Now, we can edit the backend file.
 
 ```python title="backend/src/app.py"
-from ephaptic import Ephaptic, identity_loader, active_user
+from ephaptic import Ephaptic, ServiceError, identity_loader, active_user
 from datetime import datetime, timezone, timedelta
 import jwt
 import random, string
@@ -20,7 +22,7 @@ JWT_SECRET = ''.join(random.choices(string.ascii_letters+string.digits, k=32)) #
 
 def generate_token(user_id):
     payload = {
-        'sub': user_id,
+        'sub': str(user_id), # PyJWT (2.10+) insists the subject is a string, or decoding fails later.
         'exp': datetime.now(timezone.utc) + timedelta(weeks=52)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm='HS256')
@@ -29,13 +31,14 @@ def verify_token(token):
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=['HS256'])
         return payload['sub']
-    except:
+    except jwt.PyJWTError: # expired, tampered with, or just not a JWT
         return None
 
 @identity_loader # This decorator tells ephaptic the function we are using to load identity, from the auth payload.
 def load_identity(auth):
-    token = auth.get("jwt")
-    if token:
+    if not isinstance(auth, dict): # clients that connect without `auth` send nothing at all
+        return None
+    if token := auth.get("jwt"):
         return verify_token(token)
     return None
 
@@ -46,7 +49,8 @@ async def login(username: str) -> str: # Expose a login function that returns a 
         # Assume the `admin` user has an ID of `1`.
         return generate_token(1)
     
-    raise Exception("Invalid username")
+    # A ServiceError reaches the client as-is; a plain Exception would arrive as a generic `INTERNAL` error.
+    raise ServiceError("Invalid username.", code="INVALID_LOGIN", status_code=401)
 
 @ephaptic.expose
 async def get_user() -> str:

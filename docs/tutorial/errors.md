@@ -19,7 +19,7 @@ async def get_item(id: int) -> Item:
     return item
 ```
 
-The `data` in the error can be any serializable value, but if you want it to be typed, you can register it (see [typed data](##typed-data)) and then the type of the `data` will be in the schema and the client's types.
+The `data` in the error can be any serializable value, but if you want it to be typed, you can register it (see [typed data](#typed-data)) and then the type of the `data` will be in the schema and the client's types.
 
 In this case, the client will catch the `EphapticError`, and on this error the attribute `code` will be `'NOT_FOUND'`, the `message` will be `'That item does not exist.'`, and the `data` will be `{ id }`.
 
@@ -73,7 +73,7 @@ Now you can just `raise NotFound()`, or override the default `message` wherever 
 
 ### Typed `data` for the client types
 
-<div id="#typed-data"></div>
+<div id="typed-data"></div>
 
 Annotate `data` with a type (typically a Pydantic model) to describe its shape. Register the error with `@ephaptic.error` (or the global `error` decorator) and that shape is carried over into the generated client schema:
 
@@ -82,7 +82,7 @@ from ephaptic import ServiceError
 
 from pydantic import BaseModel
 
-class InsufficientFundsData(pydantic.BaseModel):
+class InsufficientFundsData(BaseModel):
     required: int = 50
     available: int
 

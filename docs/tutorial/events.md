@@ -1,3 +1,5 @@
+# Events
+
 Now that we know how to call functions from the backend on the frontend, let's try something somewhat reversed: **sending data from the backend to the frontend**.
 
 Okay, so first, let's define the event that we want to send.
@@ -86,7 +88,7 @@ For a proper demonstration with your framework of choice, you should use lifecyc
     ```html title="src/routes/+page.svelte"
     <script lang="ts">
         import { onMount } from 'svelte';
-        import type { SomethingHappened } from './schema';
+        import type { SomethingHappened } from '$lib/schema';
 
         onMount(() => {
             const handleEvent = (data: SomethingHappened) => {

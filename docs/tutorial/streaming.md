@@ -1,8 +1,10 @@
+# Streaming
+
 We've learnt how to send one-sided events from the server to the client.
 
 But what if you wanted to progressively, with low latency, stream data to the client from within an RPC call?
 
-This is where streaming comes from.
+This is where streaming comes in.
 
 Let's imagine we are building an AI chat app.
 
@@ -11,9 +13,14 @@ Obviously, we don't wait for the full LLM response before sending it to the user
 This is what we have learnt how to do so far in Ephaptic:
 
 ```python
+from ephaptic import expose
+from openai import AsyncOpenAI
+
+llm = AsyncOpenAI() # named `llm` so it doesn't get mixed up with the ephaptic `client` on the frontend
+
 @expose
 async def ai_response(message: str) -> str:
-    completion = await client.chat.completions.create(
+    completion = await llm.chat.completions.create(
         model = 'llm-1-pro',
         messages = [
             {
@@ -44,7 +51,7 @@ To stream, we first need to tell Ephaptic that the function is a Generator.
     In this tutorial, we are using `AsyncGenerator`s as our logic is asynchronous, but synchronous generators are entirely supported.
 
 
-Let's update the decorator:
+Let's update the return type:
 
 ```python
 import typing
@@ -61,7 +68,7 @@ Let's update the function:
 ```python
 @expose
 async def ai_response(message: str) -> typing.AsyncGenerator[str, None]:
-    stream = await client.chat.completions.create(
+    stream = await llm.chat.completions.create(
         model = 'llm-1-pro',
         messages = [
             {
@@ -73,7 +80,8 @@ async def ai_response(message: str) -> typing.AsyncGenerator[str, None]:
     )
 
     async for chunk in stream:
-        yield chunk.choices[0].delta.content
+        if text := chunk.choices[0].delta.content: # the last chunk has no content, just a finish reason
+            yield text
 ```
 
 Notice how now, we `yield` the content of each chunk.
@@ -90,7 +98,7 @@ for await (const chunk of stream) {
 }
 ```
 
-===
+---
 
 It's not just strings that we can stream, however.
 

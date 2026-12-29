@@ -1,3 +1,5 @@
+# TanStack Query
+
 For those of you who have used tRPC before, you might be familiar with [**TanStack Query**](https://tanstack.com/query).
 
 Luckily for you, ephaptic has *first-class* support for it. (Well, kind of, I just added the bare minimum XD but it works 👍)
@@ -36,7 +38,7 @@ Let's use it.
         const client = connect() as EphapticService;
 
         // [NOTE]: Svelte Query v5 requires you to pass a function first, for reactivity.
-        const todos = createQuery(() => { client.queries.getTodos() }); // You can also pass arguments, the same way you normally would.
+        const todos = createQuery(() => client.queries.getTodos()); // You can also pass arguments, the same way you normally would. (No `{ }` here, or the query options never get returned!)
     </script>
 
     {#if $todos.isPending}
