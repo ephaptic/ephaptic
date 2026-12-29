@@ -1,12 +1,9 @@
 import { once } from 'node:events';
 import { encode, decode } from '@msgpack/msgpack';
-import { afterEach, it, vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import WebSocket from 'ws';
 import type { Ephaptic } from '../ephaptic.js';
 import type { AttachOptions } from '../ephaptic.js';
-
-/** The test describes the right behaviour, and production code doesn't do that yet. Fails as soon as it does. */
-export const knownBug: (name: string, fn: () => unknown) => void = it.fails;
 
 const cleanups: (() => unknown)[] = [];
 

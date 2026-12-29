@@ -1,8 +1,5 @@
 import { encode, decode } from '@msgpack/msgpack';
-import { it, vi } from 'vitest';
-
-/** The test describes the right behaviour, and production code doesn't do that yet. Fails as soon as it does. */
-export const knownBug: (name: string, fn: () => unknown) => void = it.fails;
+import { vi } from 'vitest';
 
 /** A WebSocket whose other end is the test. */
 export class FakeSocket extends EventTarget {

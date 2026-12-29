@@ -8,6 +8,7 @@ export const RESERVED_CODES = new Set<string>([
     "RETURN_VALIDATION_ERROR",
     "RATELIMIT",
     "NOT_FOUND",
+    "UNAUTHORIZED",
 ]);
 
 /** the `{ code, message, data }` objects representing errors */

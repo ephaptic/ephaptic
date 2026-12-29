@@ -13,19 +13,23 @@ PYTHON_VENV_DIR="packages/python/.venv"
 PYTHON_PACKAGE_DIR="packages/python"
 JS_CLIENT_DIR="packages/js/client"
 JS_SERVER_DIR="packages/js/server"
+UVICORN_LOG=$(mktemp)
 SERVER_URL="http://localhost:$TEST_PORT"
 UVICORN_APP_PATH="packages.python.tests.fixtures.server:app"
 
 run_quiet() {
     out=$(mktemp)
-    "$@" >"$out" 2>&1 || cat "$out"
+    local status=0
+    "$@" >"$out" 2>&1 || { status=$?; cat "$out"; }
     rm -f "$out"
+    return $status
 }
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then
         kill "$SERVER_PID" 2>/dev/null || true
     fi
+    rm -f "$UVICORN_LOG"
 }
 
 trap cleanup EXIT
@@ -51,14 +55,14 @@ if [ ! -d "node_modules" ]; then
 fi
 
 echo -e "${YELLOW}Running JavaScript Unit Tests...${NC}"
-npm test -- --run src/tests/client.test.ts src/tests/lifecycle.test.ts src/tests/node.test.ts src/tests/regressions.test.ts
+npm test -- --run src/tests/client.test.ts src/tests/lifecycle.test.ts src/tests/node.test.ts
 echo -e "${GREEN}JavaScript Unit Tests Passed.${NC}"
 
 cd - > /dev/null
 
 uvicorn $UVICORN_APP_PATH \
   --port $TEST_PORT \
-  > /dev/null &
+  > "$UVICORN_LOG" 2>&1 &
 SERVER_PID=$!
 
 echo -e "${YELLOW}Waiting for FastAPI server...${NC}"

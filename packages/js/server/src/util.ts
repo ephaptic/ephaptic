@@ -73,14 +73,17 @@ export function getParamNames(fn: (...args: any[]) => any): string[] {
  * coerce a string value from a path/query param into the JSON it looks like (number, boolean, null)
  * this mirrors FastAPI coercing `?n=5` to an int from the type hint -- since TS has no runtime types,
  * we infer from the value so an RPC call and the equivalent HTTP call see the
- * same argument. non-scalar-looking strings are left as-is.
+ * same argument. non-scalar-looking strings are left as-is, and so are digits which a number would change (`02134`, or a very long id).
  */
 export function coerceScalar(value: unknown): unknown {
     if (typeof value !== "string") return value;
     if (value === "true") return true;
     if (value === "false") return false;
     if (value === "null") return null;
-    if (value !== "" && /^-?\d+(\.\d+)?$/.test(value)) return Number(value);
+    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(value)) {
+        const number = Number(value);
+        if (value.includes(".") || Number.isSafeInteger(number)) return number;
+    }
     return value;
 }
 

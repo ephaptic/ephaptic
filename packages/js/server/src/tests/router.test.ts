@@ -3,7 +3,7 @@ import { get } from 'node:http';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Ephaptic, ServiceError, activeUser, emit, isHttp, isRpc, type Router } from '../index.js';
-import { knownBug, onCleanup, open, until } from './harness.js';
+import { onCleanup, open, until } from './harness.js';
 
 let logged: any;
 beforeEach(() => { logged = vi.spyOn(console, 'error').mockImplementation(() => {}); });

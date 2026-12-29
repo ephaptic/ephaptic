@@ -161,9 +161,10 @@ class Session {
         if (this.uid != null) this.ephaptic.manager.remove(this.uid, this.transport);
         // stop/return running generators
         for (const stream of this.activeStreams) {
+            // it may throw, or reject later on once whatever the generator is waiting for has finished
             try {
-                stream.return?.();
-            } catch { /* ignore */ }
+                Promise.resolve(stream.return?.()).catch(logCleanupError);
+            } catch (err) { logCleanupError(err); }
         }
         this.activeStreams.clear();
     }
@@ -499,7 +500,6 @@ export class Ephaptic {
                 await this.send(session.transport, { id: callId, result });
             });
         } catch (err) {
-            if (isConnectionClosed(err)) return;
             await this.sendResolvedError(session.transport, callId, err);
         }
     }
@@ -516,22 +516,32 @@ export class Ephaptic {
         try {
             await this.send(session.transport, { id: callId, stream: true });
 
+            // awaiting something which is already done doesn't let the event loop continue,
+            // so a generator which never really waits would keep every other connection waiting.
+            let lastBreak = performance.now();
+            const sendChunk = async (chunk: unknown) => {
+                await this.send(session.transport, { id: callId, chunk });
+                if (performance.now() - lastBreak < STREAM_SLICE_MS) return;
+                await new Promise<void>(resolve => setImmediate(resolve));
+                lastBreak = performance.now();
+            };
+
             if (isAsyncGen) {
                 for await (const chunk of gen as AsyncGenerator) {
                     if (session.closed || !session.transport.isOpen) break;
-                    await this.send(session.transport, { id: callId, chunk });
+                    await sendChunk(chunk);
                 }
             } else {
                 for (const chunk of gen as Generator) {
                     if (session.closed || !session.transport.isOpen) break;
-                    await this.send(session.transport, { id: callId, chunk });
+                    await sendChunk(chunk);
                 }
             }
 
             await this.send(session.transport, { id: callId, done: true });
         } catch (err) {
-            try { (gen as any).return?.(); } catch { /* who cares */ }
-            if (isConnectionClosed(err) || session.closed) return;
+            try { Promise.resolve((gen as any).return?.()).catch(logCleanupError); } catch (e) { logCleanupError(e); }
+            if (session.closed) return;
             await this.sendResolvedError(session.transport, callId, err);
         } finally {
             session.untrackStream(gen as any);
@@ -548,16 +558,18 @@ export class Ephaptic {
         kwargs: Record<string, unknown>,
     ): unknown[] | null {
         const callArgs = [...args];
+        const supplied = args.map(() => true);
         const kwargKeys = Object.keys(kwargs);
         if (kwargKeys.length && entry.paramNames.length && !entry.hasRest) {
             for (let i = 0; i < entry.paramNames.length; i++) {
                 const name = entry.paramNames[i];
                 if (callArgs[i] === undefined && name in kwargs) {
                     callArgs[i] = kwargs[name];
+                    supplied[i] = true;
                 }
             }
         }
-        if (callArgs.length < entry.arity) return null;
+        for (let i = 0; i < entry.arity; i++) if (!supplied[i]) return null;
         return callArgs;
     }
 
@@ -601,12 +613,19 @@ export class Ephaptic {
     }
 
     private async sendError(transport: Transport, callId: number, wire: WireError): Promise<void> {
-        await this.send(transport, { id: callId, error: wire });
+        try {
+            await this.send(transport, { id: callId, error: wire });
+        } catch (err) {
+            console.error("[ERROR] could not encode the data of an error:", err);
+            await this.send(transport, { id: callId, error: { code: "INTERNAL", message: "Internal server error.", data: null } });
+        }
     }
 
+    /** Throws if the frame can't be encoded, because then the caller has to be told. */
     private async send(transport: Transport, frame: Record<string, unknown>): Promise<void> {
+        const data = encode(frame);
         try {
-            await transport.send(encode(frame));
+            await transport.send(data);
         } catch { /* connection closed; nothing to do, so we */ return; }
     }
 }
@@ -655,9 +674,11 @@ function isErrorClass(m: ExceptionMatcher): m is new (...args: any[]) => Error {
     return typeof m === "function" && (m === (Error as any) || m.prototype instanceof Error);
 }
 
-function isConnectionClosed(err: unknown): boolean {
-    const code = (err as { code?: string })?.code;
-    return code === "ERR_STREAM_WRITE_AFTER_END" || code === "EPIPE";
+/** how long a stream may keep the event loop to itself. */
+const STREAM_SLICE_MS = 5;
+
+function logCleanupError(err: unknown): void {
+    console.error("[ERROR] a generator threw while it was being closed:", err);
 }
 
 function normalizeHandlerResult(result: unknown): WireError {
@@ -683,8 +704,9 @@ export function asEventKwargs(payload: unknown): Record<string, unknown> {
 function identityKey(identity: unknown): string {
     switch (typeof identity) {
         case "string": return "s:" + identity;
-        case "number": return Number.isFinite(identity) ? "n:" + identity : "n:" + String(identity);
-        case "bigint": return "n:" + identity.toString();
+        // integers have the same key as in Python, for servers which share a Redis.
+        case "number": return Number.isInteger(identity) ? "i:" + BigInt(identity) : "n:" + identity;
+        case "bigint": return "i:" + identity;
         case "boolean": return "b:" + (identity ? "1" : "0");
     }
     throw new ServiceError(

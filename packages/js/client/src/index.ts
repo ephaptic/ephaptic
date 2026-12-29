@@ -308,7 +308,8 @@ export class EphapticClientBase extends EventTarget {
                 const handlers = this.pendingCalls.get(id);
                 if (!handlers) return;
                 const queue = new AsyncQueue<any>();
-                queue.onAbandon = () => { this._pendingStreams.delete(id); };
+                // ids start over with each connection, so by then the id may belong to another stream
+                queue.onAbandon = () => { if (this._pendingStreams.get(id) === queue) this._pendingStreams.delete(id); };
                 this._pendingStreams.set(id, queue);
 
                 if (handlers.timer !== null) clearTimeout(handlers.timer);
@@ -373,7 +374,6 @@ export class EphapticClientBase extends EventTarget {
             if (this._closedByApp) return;
             this.connect();
         }, delay);
-        (this._reconnectTimer as any)?.unref?.();
     }
 
     _installTeardownHandler() {
@@ -450,9 +450,7 @@ export class EphapticClientBase extends EventTarget {
         if (this._fatal) throw this._fatal;
 
         const configured = this.options?.timeout;
-        const timeoutDuration = typeof configured === 'number' && Number.isFinite(configured) && configured > 0
-            ? configured
-            : 30000;
+        const timeoutDuration = typeof configured === 'number' && configured > 0 ? configured : 30000;
         const deadline = Date.now() + timeoutDuration;
 
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -468,9 +466,9 @@ export class EphapticClientBase extends EventTarget {
                     cleanup();
                     reject(new EphapticError('TIMEOUT', `${name} timed out while connecting; exceeded ${timeoutDuration}ms.`));
                 };
-                const connectTimer = setTimeout(onTimeout, Math.max(1, deadline - Date.now()));
+                const connectTimer = startTimer(onTimeout, deadline - Date.now());
                 const cleanup = () => {
-                    clearTimeout(connectTimer);
+                    if (connectTimer !== null) clearTimeout(connectTimer);
                     this.removeEventListener('connected', onSuccess);
                     this.removeEventListener('disconnected', onError);
                 };
@@ -491,12 +489,12 @@ export class EphapticClientBase extends EventTarget {
         return new Promise((resolve, reject) => {
             const id = ++this.callId;
 
-            const timer = setTimeout(() => {
+            const timer = startTimer(() => {
                 if (this.pendingCalls.has(id)) {
                     this.pendingCalls.delete(id);
                     reject(new EphapticError('TIMEOUT', `${name} timed out; exceeded ${timeoutDuration}ms.`));
                 }
-            }, Math.max(1, deadline - Date.now()));
+            }, deadline - Date.now());
 
             this.pendingCalls.set(id, { resolve, reject, timer });
 
@@ -557,7 +555,7 @@ export class EphapticClientBase extends EventTarget {
     once(event: string, callback: PortalCallback) {
         const wrapper = (...args: any[]) => {
             this._removeOnce(event, callback, wrapper);
-            callback(...args);
+            return callback(...args); // so that a rejection is handled like that of any other callback
         };
         const key = onceKey(event, callback);
         const existing = this._onceWrappers.get(key);
@@ -583,6 +581,13 @@ export class EphapticClientBase extends EventTarget {
     // [methodName: string]
     // removed because otherwise mistyping a RPC function wouldn't show an error when using typed client
     // and hopefully everyone is using the typed client rather than using typescript AND no typed client
+}
+
+/** Timers can't wait for longer than this. They would fire immediately instead. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+function startTimer(callback: () => void, ms: number): ReturnType<typeof setTimeout> | null {
+    return ms > MAX_TIMER_MS ? null : setTimeout(callback, Math.max(1, ms));
 }
 
 function detachSocket(socket: WebSocket): void {

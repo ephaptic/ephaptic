@@ -3,7 +3,6 @@ import { ConnectionManager, parseLimit } from '../index.js';
 import { checkRateLimit } from '../ratelimit.js';
 import { SendQueue } from '../transport.js';
 import { coerceScalar, getParamNames, hasRestParameter } from '../util.js';
-import { knownBug } from './harness.js';
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2100, 0, 1, 0, 0, 40) }); });
 afterEach(() => { vi.useRealTimers(); });
@@ -13,15 +12,15 @@ describe('parseLimit', () => {
         expect(parseLimit(text)).toEqual(limit);
     });
 
-    it.each([['5', 'Invalid rate limit: 5'], ['x/m', 'count: x'], ['5/fortnight', 'period: fortnight']])('refuses %s', (text, message) => {
+    it.each([['5', 'Invalid rate limit: 5'], ['x/m', 'count: x'], ['5/fortnight', 'unit: fortnight'], ['5/!', 'period: !']])('refuses %s', (text, message) => {
         expect(() => parseLimit(text)).toThrow(message);
     });
 
-    knownBug('refuses units it does not know, instead of going by their first letter', () => {
+    it('refuses units it does not know, instead of going by their first letter', () => {
         expect(() => parseLimit('100/month')).toThrow(); // is taken for 100 per minute
     });
 
-    knownBug('refuses a count followed by garbage', () => {
+    it('refuses a count followed by garbage', () => {
         expect(() => parseLimit('5x/m')).toThrow();
     });
 });
@@ -128,11 +127,13 @@ describe('coerceScalar', () => {
         expect(coerceScalar(from)).toBe(to);
     });
 
-    knownBug('leaves digits alone which a number cannot hold, such as long ids', () => {
+    it('leaves digits alone which a number cannot hold, such as long ids', () => {
         expect(String(coerceScalar('12345678901234567890'))).toBe('12345678901234567890');
     });
 
-    knownBug('leaves digits alone which are not a number, such as postcodes', () => {
+    it('leaves digits alone which are not a number, such as postcodes', () => {
         expect(String(coerceScalar('02134'))).toBe('02134');
+        expect(coerceScalar('0')).toBe(0);
+        expect(coerceScalar('-0.5')).toBe(-0.5);
     });
 });

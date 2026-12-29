@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connect, EphapticClientBase, EphapticError, type EphapticOptions } from '../';
 import { AsyncQueue } from '../queue';
-import { FakeSocket, knownBug, settle } from './fake-socket';
+import { FakeSocket, settle } from './fake-socket';
 
 let logged: any;
 let clients: EphapticClientBase[];
@@ -261,7 +261,7 @@ describe('calls', () => {
         expect((await call as any).error).toMatchObject({ code: 'TIMEOUT', message: expect.stringContaining('while connecting') });
     });
 
-    knownBug('never time out with a timeout of Infinity, as documented', async () => {
+    it('never time out with a timeout of Infinity, as documented', async () => {
         const { client } = connected({ timeout: Infinity });
         const settled = vi.fn();
         void outcome(client.slow()).then(settled);
@@ -269,6 +269,27 @@ describe('calls', () => {
         vi.advanceTimersByTime(60_000); // it silently falls back to 30 seconds
         await settle();
         expect(settled).not.toHaveBeenCalled();
+    });
+
+    it('allow timeouts which are too long for a timer', async () => {
+        const { client } = connected({ timeout: 2 ** 40 });
+        const settled = vi.fn();
+        void outcome(client.slow()).then(settled);
+        await settle();
+        vi.advanceTimersByTime(60_000);
+        await settle();
+        expect(settled).not.toHaveBeenCalled();
+    });
+
+    it('wait for a connection as long as they are allowed to', async () => {
+        const client = create({ timeout: Infinity });
+        const call = outcome(client.echo());
+        await settle();
+        vi.advanceTimersByTime(60_000);
+        FakeSocket.last.open();
+        await settle();
+        FakeSocket.last.receive({ id: 1, result: 'late' });
+        expect(await call).toEqual({ value: 'late' });
     });
 
     it('fail if the connection cannot be opened', async () => {
@@ -338,7 +359,7 @@ describe('streams', () => {
         expect(await stream.next()).toEqual({ value: undefined, done: true });
     });
 
-    knownBug('leave a stream of the next connection alone, even though ids start over', async () => {
+    it('leave a stream of the next connection alone, even though ids start over', async () => {
         const { client, socket } = connected();
         const old = await openStream(client, socket);
         socket.receive({ id: old.id, chunk: 'buffered' });
@@ -433,7 +454,7 @@ describe('events', () => {
         expect(client._emitter.has('other')).toBe(false);
     });
 
-    knownBug('report a rejected once() callback like any other', async () => {
+    it('report a rejected once() callback like any other', async () => {
         const { client } = connected();
         // a thenable instead of a real promise, whose rejection would be unhandled and fail the whole run
         const handled = vi.fn();

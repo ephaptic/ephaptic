@@ -29,8 +29,7 @@
     }
   },
   "files": [
-    "dist",
-    "CONFORMANCE.md"
+    "dist"
   ],
   "scripts": {
     "dev": "vite",

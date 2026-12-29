@@ -4,12 +4,13 @@ import type { ConnectionManager } from "./connection-manager.js";
 /** `[maxRequests, windowSeconds]`. */
 export type Limit = [number, number];
 
-const UNIT_SECONDS: Record<string, number> = {
-    s: 1,
-    m: 60,
-    h: 3600,
-    d: 86400,
-};
+// the same units as in Python
+const UNIT_SECONDS = new Map<string, number>([
+    ...["s", "sec", "secs", "second", "seconds"].map(unit => [unit, 1] as const),
+    ...["m", "min", "mins", "minute", "minutes"].map(unit => [unit, 60] as const),
+    ...["h", "hr", "hrs", "hour", "hours"].map(unit => [unit, 3600] as const),
+    ...["d", "day", "days"].map(unit => [unit, 86400] as const),
+]);
 
 /**
  * parse a rate-limit string like `"5/m"`, `"100/hour"`, or `"10 per 30s"` into a {@link Limit}
@@ -19,16 +20,16 @@ export function parseLimit(limit: string): Limit {
     const parts = normalised.split("/");
     if (parts.length !== 2) throw new Error(`Invalid rate limit: ${limit}`);
 
+    if (!/^\d+$/.test(parts[0].trim())) throw new Error(`Invalid rate limit count: ${parts[0]}`);
     const count = parseInt(parts[0].trim(), 10);
-    if (Number.isNaN(count)) throw new Error(`Invalid rate limit count: ${parts[0]}`);
 
-    const match = /^(\d+)?\s*([smhd])/.exec(parts[1].trim().toLowerCase());
+    const match = /^(\d+)?\s*([a-z]+)$/.exec(parts[1].trim().toLowerCase());
     if (!match) throw new Error(`Invalid rate limit period: ${parts[1]}`);
 
-    const multiplier = match[1] ? parseInt(match[1], 10) : 1;
-    const unit = UNIT_SECONDS[match[2]];
+    const unit = UNIT_SECONDS.get(match[2]);
+    if (unit === undefined) throw new Error(`Invalid rate limit unit: ${match[2]} (expected one of s, m, h, d or their full names)`);
 
-    return [count, multiplier * unit];
+    return [count, (match[1] ? parseInt(match[1], 10) : 1) * unit];
 }
 
 // ---- [INFO] Only used when Redis isn't configured ----------

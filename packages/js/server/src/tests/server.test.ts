@@ -6,7 +6,7 @@ import WebSocket from 'ws';
 import {
     attach, ConnectionManager, Ephaptic, EphapticTarget, RESERVED_CODES, ServiceError, activeUser, emit, isHttp, isRpc,
 } from '../index.js';
-import { connectTo, knownBug, onCleanup, open, serve, until } from './harness.js';
+import { connectTo, onCleanup, open, serve, until } from './harness.js';
 
 const INTERNAL = { code: 'INTERNAL', message: 'Internal server error.', data: null };
 const chunks = (...values: unknown[]) => [{ stream: true }, ...values.map(chunk => ({ chunk })), { done: true }];
@@ -52,7 +52,7 @@ describe('connections and identity', () => {
         for (const ephaptic of [noLoader, broken]) expect(active(ephaptic).size).toBe(0);
     });
 
-    it.each([[0, 'n:0'], ['', 's:'], [false, 'b:0'], [true, 'b:1']])('accepts %j as an identity', async (identity, key) => {
+    it.each([[0, 'i:0'], [1.5, 'n:1.5'], [2 ** 60, 'i:1152921504606846976'], ['', 's:'], [false, 'b:0'], [true, 'b:1']])('accepts %j as an identity', async (identity, key) => {
         const ephaptic = create().expose('secret', () => activeUser(), { requiresLogin: true });
         expect(await (await open(ephaptic, identity)).call('secret')).toEqual({ result: identity });
         expect([...active(ephaptic).keys()]).toEqual([key]);
@@ -165,7 +165,7 @@ describe('calls', () => {
         expect(await peer.call('ping', 'not a list', 'not a map')).toEqual({ result: 'pong' });
     });
 
-    knownBug('a required argument which is missing before a named one is reported, not passed as undefined', async () => {
+    it('a required argument which is missing before a named one is reported, not passed as undefined', async () => {
         const handler = vi.fn((_a, _b) => 'ran');
         const peer = await open(create().expose('two', (a, b) => handler(a, b)));
         expect((await peer.call('two', [], { b: 1 })).error?.code).toBe('VALIDATION_ERROR');
@@ -188,12 +188,23 @@ describe('calls', () => {
         return peer.replies(id);
     }
 
-    knownBug('a result which cannot be encoded is reported to the caller', async () => {
+    it('a result which cannot be encoded is reported to the caller', async () => {
         const [reply] = await answered(create().expose('broken', () => ({ fn() {} })), 'broken');
         expect(reply).toEqual({ error: INTERNAL });
     });
 
-    knownBug('an EPIPE raised by a handler is reported, not mistaken for a closed connection', async () => {
+    it('error data which cannot be encoded does not leave the caller waiting', async () => {
+        const fail = () => { throw new ServiceError('No.', { code: 'NO', data: { fn() {} } }); };
+        const [reply] = await answered(create().expose('broken', fail), 'broken');
+        expect(reply).toEqual({ error: INTERNAL });
+    });
+
+    it('a chunk which cannot be encoded ends the stream', async () => {
+        const peer = await open(create().expose('broken', function* () { try { yield 1; yield () => {}; } finally { throw new Error('cleanup failed'); } }));
+        expect(await peer.stream('broken')).toEqual([{ stream: true }, { chunk: 1 }, { error: INTERNAL }]);
+    });
+
+    it('an EPIPE raised by a handler is reported, not mistaken for a closed connection', async () => {
         const fail = () => { throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }); };
         const [reply] = await answered(create().expose('broken', fail), 'broken');
         expect(reply).toEqual({ error: INTERNAL });
@@ -269,7 +280,7 @@ describe('streams', () => {
         expect(closed).toEqual(['sync']);
     });
 
-    knownBug('a generator whose cleanup fails after the client left does not crash the server', async () => {
+    it('a generator whose cleanup fails after the client left does not crash the server', async () => {
         const handlers = process.listeners('unhandledRejection');
         const unhandled = vi.fn();
         process.removeAllListeners('unhandledRejection').on('unhandledRejection', unhandled); // by default this ends the process
@@ -293,7 +304,7 @@ describe('streams', () => {
     });
 
     // measured with two processes: 200k small chunks to one client delayed a ping from another by 12 seconds
-    knownBug('a stream leaves the event loop time for other connections', async () => {
+    it('a stream leaves the event loop time for other connections', async () => {
         const total = 1000;
         let produced = 0, whenOthersRan = Infinity;
         const ephaptic = create().expose('numbers', function* () {
