@@ -51,7 +51,7 @@ if [ ! -d "node_modules" ]; then
 fi
 
 echo -e "${YELLOW}Running JavaScript Unit Tests...${NC}"
-npm test -- --run src/tests/client.test.ts src/tests/regressions.test.ts
+npm test -- --run src/tests/client.test.ts src/tests/lifecycle.test.ts src/tests/node.test.ts src/tests/regressions.test.ts
 echo -e "${GREEN}JavaScript Unit Tests Passed.${NC}"
 
 cd - > /dev/null
@@ -89,8 +89,13 @@ npm test -- --run src/tests/integration.test.ts
 echo -e "${GREEN}JavaScript Integration Tests Passed.${NC}"
 cd - > /dev/null
 
-echo -e "${YELLOW}Running Cross-Language Parity Tests...${NC}"
 (cd "$JS_SERVER_DIR" && run_quiet npm install && run_quiet npm run build)
+
+echo -e "${YELLOW}Running JavaScript Server Tests...${NC}"
+(cd "$JS_SERVER_DIR" && npm run test:unit)
+echo -e "${GREEN}JavaScript Server Tests Passed.${NC}"
+
+echo -e "${YELLOW}Running Cross-Language Parity Tests...${NC}"
 pytest "$PYTHON_PACKAGE_DIR/tests/parity_test.py"
 echo -e "${GREEN}Cross-Language Parity Tests Passed.${NC}"
 
