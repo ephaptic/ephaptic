@@ -1,5 +1,9 @@
 # Ephaptic Go server (experimental)
 
+```sh
+go get github.com/ephaptic/ephaptic/packages/go
+```
+
 Import `github.com/ephaptic/ephaptic/packages/go` as `ephaptic`. Given a
 `*http.ServeMux` and an application context, register a method like this:
 
@@ -15,14 +19,28 @@ mux.Handle("/_ephaptic", server.Handler(ctx))
 
 Configure methods before serving and keep using the same `*Server` without
 copying it. Set `LoadIdentity` to validate auth, and
-`RequiresLogin` on protected methods. Errors or panics in the loader leave the
-caller anonymous. Handlers can return `*ephaptic.ServiceError` for public errors
+`RequiresLogin` on protected methods. The loader must return a string, boolean
+or integer (for a UUID, its string form), or nil for an anonymous caller. Any
+other type, an error or a panic leaves the caller anonymous and is logged.
+Return a user's ID rather than a struct. Handlers can return `*ephaptic.ServiceError` for public errors
 or `ephaptic.Stream` for incremental output. See `cmd/parity-server` for examples;
 its loopback-only test loader trusts the supplied token.
 
-The WebSocket upgrader accepts clients without an `Origin` header and checks
-browser origins against the request host by default. Cross-origin browser
-connections are rejected.
+Browsers may only connect from the server's own host by default, unlike the
+Python and TS servers, which accept every origin until configured. If your
+frontend is served from elsewhere, including a dev server on another port, list
+its exact origins:
+
+```go
+server.AllowedOrigins = []string{"https://app.example.com", "http://localhost:5173"}
+```
+
+`"*"` allows every origin. Clients without an `Origin` header, such as the
+Python client, are always accepted.
+
+Errors hidden from clients as `INTERNAL`, including panics with their stack,
+and identity loader failures go to `Server.Logger`, or `slog.Default()` if it
+is nil. Auth payloads are never logged.
 
 For a private endpoint set `Server.RequireLogin` to deny anonymous calls
 before method lookup or argument binding. `Server.Compression` opts that
@@ -65,8 +83,7 @@ and a nil keyword map as `{}`.
 Targets match the identity returned by `LoadIdentity`. Strings, booleans and
 integers are distinct: `false`, `0`, `"0"` and `""` each identify different
 users. Named types use their underlying values, and integer widths and
-signedness match by value. Other non-nil Go identities retain their usual RPC
-access but cannot receive broadcasts. Anonymous sockets never register.
+signedness match by value. Anonymous sockets never register.
 
 An empty list does nothing. Duplicate users are matched once. A nil or
 unsupported target, or a MessagePack encoding error, fails the whole request
@@ -92,14 +109,20 @@ integers fitting int64 remain signed; larger positive arguments stay uint64
 instead of wrapping to negative numbers. The server encodes nonnegative
 integers using the smallest unsigned MessagePack width, matching Python
 and JS. This matters when a large list is near the client receive limit.
+A `time.Time` is sent as a MessagePack timestamp, as the TS server does with a
+`Date`. The Python server sends ISO 8601 strings; return
+`t.Format(time.RFC3339Nano)` where clients expect those.
+
 Broadcasts are local to one `Server` instance. There is no Redis forwarding,
 Go client, HTTP RPC routing, rate limiting or schema generation.
 
 Calls run concurrently. Keep shared data safe for concurrent use, stop on
 `c.Context.Done()` or a failed yield, and cancel the application context on
-shutdown to close upgraded sockets. The connection closes on a message over
-1 MiB, more than 64 outstanding calls, a failed write or a 10-second write
-timeout. An unencodable result or error returns `INTERNAL` on the same socket.
+shutdown to close upgraded sockets. Each connection runs up to 64 handlers at
+once, or `Server.MaxConcurrentCalls`; further calls wait their turn. An open
+stream doesn't count, so long-lived streams can't hold up other calls. The
+connection closes on a message over 1 MiB, more than 64 MiB of requests in
+unfinished calls, a failed write or a 10-second write timeout. An unencodable result or error returns `INTERNAL` on the same socket.
 
 ## Tests
 

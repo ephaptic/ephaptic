@@ -238,7 +238,7 @@ func TestServerLoginBeforeDispatch(t *testing.T) {
 	q := connect()
 	q.send(frame{"type": "init", "auth": false}) // false is a non-nil identity.
 	q.send(frame{"type": "rpc", "name": "missing", "id": 2})
-	q.want(frame{"id": int64(2), "error": frame{"code": "NOT_FOUND", "message": "Function not found.", "data": nil}})
+	q.want(frame{"id": int64(2), "error": frame{"code": "NOT_FOUND", "message": "Function 'missing' not found.", "data": nil}})
 	q.send(frame{"type": "rpc", "name": "read", "id": 3})
 	q.want(frame{"id": int64(3), "result": true})
 	if calls.Load() != 1 {

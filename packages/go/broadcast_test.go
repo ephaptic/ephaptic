@@ -135,12 +135,14 @@ func TestBroadcastRejectsInvalidTargetsWithoutChangingLogin(t *testing.T) {
 	for _, auth := range []any{nil, "panic", "error", "nil"} {
 		open().login(auth, nil)
 	}
-	// Non-scalar Go identities still work for protected RPCs and caller-only events.
-	object := open()
-	object.login(frame{"id": "ok"}, frame{"id": "ok"})
-	object.send(frame{"type": "rpc", "id": 2, "name": "private"})
-	object.want(event("private", frame{}))
-	object.want(frame{"id": int64(2), "result": true})
+	// Identities that can't be broadcast targets don't grant access either,
+	// matching the Python and TS servers.
+	for _, auth := range []any{frame{"id": "ok"}, frame{}, []any{}, []byte("ok"), 1.5} {
+		p := open()
+		p.login(auth, nil)
+		p.send(frame{"type": "rpc", "id": 2, "name": "private"})
+		p.want(frame{"id": int64(2), "error": frame{"code": "UNAUTHORIZED", "message": "Unauthorized.", "data": nil}})
+	}
 	for _, target := range []any{nil, (*string)(nil), frame{"id": "ok"}, []byte("ok"), 0.0} {
 		if n, err := s.Broadcast([]any{"ok", target}, "invalid", nil); err == nil || n != 0 {
 			t.Fatalf("invalid %T target: got (%d, %v)", target, n, err)

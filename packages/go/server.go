@@ -4,11 +4,16 @@ package ephaptic
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"reflect"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -16,14 +21,28 @@ import (
 )
 
 // Server is configured before serving and must not be copied after first use.
-// Methods and LoadIdentity may be called concurrently. A nil identity or a
-// loader error means anonymous access.
+// Methods and LoadIdentity may be called concurrently. Identities must be
+// strings, booleans or integers. A nil or unsupported identity or a loader
+// error means anonymous access.
 type Server struct {
 	Methods        map[string]Method
 	LoadIdentity   func(context.Context, any) (any, error)
 	RequireLogin   bool // Deny anonymous RPCs before looking up the method name.
 	Compression    bool // Negotiate permessage-deflate without retaining message history.
 	BindingDetails bool // Name missing or duplicated declared parameters in public errors.
+
+	// AllowedOrigins lists browser origins, such as "https://app.example.com",
+	// that may connect besides the server's own host. "*" allows every origin.
+	// Clients that send no Origin header are always accepted.
+	AllowedOrigins []string
+
+	// MaxConcurrentCalls limits how many handlers run at once for each
+	// connection; further calls wait. Zero means 64. An open Stream does
+	// not count towards the limit.
+	MaxConcurrentCalls int
+
+	// Logger receives errors hidden from clients. Nil means slog.Default().
+	Logger *slog.Logger
 
 	mu     sync.Mutex
 	active map[string]map[*session]struct{}
@@ -52,12 +71,14 @@ type Call struct {
 	User    any
 	Args    []any
 	session *session
+	release func() // lets a waiting call start
 }
 
 // Stream produces chunks synchronously. Stop on a yield error or cancellation.
 type Stream func(yield func(any) error) error
 
-// ServiceError exposes only the supplied public fields to the client.
+// ServiceError exposes only the supplied public fields to the client. An empty
+// Code or Message is sent as "ERROR" or "An error occurred.".
 type ServiceError struct {
 	Code    string `codec:"code"`
 	Message string `codec:"message"`
@@ -66,7 +87,26 @@ type ServiceError struct {
 
 func (e *ServiceError) Error() string { return e.Message }
 
+func (e *ServiceError) wire() *ServiceError {
+	public := *e // handlers may share one error between calls
+	if public.Code == "" {
+		public.Code = "ERROR"
+	}
+	if public.Message == "" {
+		public.Message = "An error occurred."
+	}
+	return &public
+}
+
 type frame = map[string]any
+
+const (
+	defaultMaxConcurrentCalls = 64
+	pendingOverhead           = 1 << 10 // also bounds the number of tiny calls
+)
+
+// Unfinished calls on one connection may hold this many request bytes.
+var maxPendingBytes int64 = 64 << 20 // lowered by tests
 
 var msgpack = func() *codec.MsgpackHandle {
 	h := &codec.MsgpackHandle{WriteExt: true} // distinguish binary from strings
@@ -106,12 +146,28 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 		if s.Compression {
 			opts.CompressionMode = websocket.CompressionNoContextTakeover
 		}
+		// Match whole origins here: the library treats its patterns as globs.
+		opts.InsecureSkipVerify = s.originAllowed(r.Header.Get("Origin"))
 		conn, err := websocket.Accept(w, r, &opts)
 		if err != nil {
 			return
 		}
 		s.serve(ctx, conn)
 	})
+}
+
+// originAllowed reports whether AllowedOrigins admits a cross-origin request.
+func (s *Server) originAllowed(origin string) bool {
+	return slices.ContainsFunc(s.AllowedOrigins, func(allowed string) bool {
+		return allowed == "*" || strings.EqualFold(allowed, origin)
+	})
+}
+
+func (s *Server) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
 }
 
 func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
@@ -128,7 +184,12 @@ func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 	defer workers.Wait()
 	defer client.close()
 	conn.SetReadLimit(1 << 20)
-	slots := make(chan struct{}, 64)
+	limit := s.MaxConcurrentCalls
+	if limit <= 0 {
+		limit = defaultMaxConcurrentCalls
+	}
+	slots := make(chan struct{}, limit)
+	var pending atomic.Int64
 	var user any
 	ready := make(chan struct{})
 	first := true
@@ -171,72 +232,90 @@ func (s *Server) serve(parent context.Context, conn *websocket.Conn) {
 		if f["type"] != "rpc" || !ok {
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-		default:
-			return // bound pending calls even when the loader or a stream stalls
+		size := int64(len(b)) + pendingOverhead
+		if pending.Add(size) > maxPendingBytes {
+			s.logger().Warn("ephaptic: closing a connection with too many pending calls")
+			return // bound memory even when the loader or a handler stalls
 		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			defer func() { <-slots }()
+			defer pending.Add(-size)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ready:
 			}
+			// Wait here, not in the read loop, which must notice a disconnect.
+			select {
+			case <-ctx.Done():
+				return
+			case slots <- struct{}{}:
+			}
+			release := sync.OnceFunc(func() { <-slots })
+			defer release()
 			if ctx.Err() != nil {
 				return
 			}
 			callCtx, end := context.WithCancel(ctx)
 			defer end()
-			call := &Call{Context: callCtx, User: user, session: client}
+			call := &Call{Context: callCtx, User: user, session: client, release: release}
 			if err := s.invoke(call, id, f); err != nil && ctx.Err() == nil {
-				call.sendError(id, err)
+				s.sendError(call, id, f["name"], err)
 			}
 		}()
 	}
 }
 
+// identity never logs the auth payload, which usually holds credentials.
 func (s *Server) identity(ctx context.Context, auth any) (user any) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			s.logger().Error("ephaptic: identity loader panicked; treating the connection as anonymous",
+				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 			user = nil
 		}
 	}()
 	user, err := s.LoadIdentity(ctx, auth)
 	if err != nil {
+		if ctx.Err() == nil {
+			s.logger().Error("ephaptic: identity loader failed; treating the connection as anonymous", "error", fmt.Sprint(err))
+		}
 		return nil
 	}
-	// A typed nil in an interface must not grant access to protected methods.
-	v := reflect.ValueOf(user)
-	switch v.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
-		if v.IsNil() {
-			return nil
-		}
+	if user == nil {
+		return nil
+	}
+	// This also keeps a typed nil or an empty map from granting access.
+	if _, ok := identityKey(user); !ok {
+		s.logger().Error("ephaptic: unsupported identity; treating the connection as anonymous. "+
+			"Return a string, boolean or integer from LoadIdentity.", "type", fmt.Sprintf("%T", user))
+		return nil
 	}
 	return user
 }
 
 var internalError = &ServiceError{Code: "INTERNAL", Message: "Internal server error."}
 
-func (c *Call) sendError(id int64, err error) {
+func (s *Server) sendError(c *Call, id int64, method any, err error) {
 	var public *ServiceError
 	if errors.As(err, &public) && public != nil {
-		if c.send(frame{"id": id, "error": public}) == nil || c.Context.Err() != nil {
+		err = c.send(frame{"id": id, "error": public.wire()})
+		if err == nil || c.Context.Err() != nil {
 			return
 		}
 		// The public error couldn't be encoded. A failed write would have
 		// cancelled the session, so only encoding failures reach this fallback.
 	}
+	// Sprint survives an Error method that panics, such as one on a nil pointer.
+	s.logger().Error("ephaptic: unhandled error in a method", "method", method, "error", fmt.Sprint(err))
 	c.send(frame{"id": id, "error": internalError})
 }
 
 func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 	defer func() {
-		if recover() != nil {
-			err = internalError
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
 		}
 	}()
 	if s.RequireLogin && c.User == nil {
@@ -244,8 +323,11 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 	}
 	name, valid := f["name"].(string)
 	m, ok := s.Methods[name]
-	if !valid || !ok {
+	if !valid {
 		return &ServiceError{Code: "NOT_FOUND", Message: "Function not found."}
+	}
+	if !ok {
+		return &ServiceError{Code: "NOT_FOUND", Message: "Function '" + name + "' not found."}
 	}
 	if m.RequiresLogin && c.User == nil {
 		return &ServiceError{Code: "UNAUTHORIZED", Message: "Unauthorized."}
@@ -267,8 +349,9 @@ func (s *Server) invoke(c *Call, id int64, f frame) (err error) {
 		return c.send(frame{"id": id, "result": result})
 	}
 	if stream == nil {
-		return internalError
+		return errors.New("handler returned a nil Stream")
 	}
+	c.release() // a long-lived stream must not keep other calls waiting
 	if err := c.send(frame{"id": id, "stream": true}); err != nil {
 		return err
 	}
