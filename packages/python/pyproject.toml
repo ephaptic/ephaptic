@@ -32,6 +32,7 @@ server = [
 test = [
     "pytest",
     "pytest-asyncio",
+    "pytest-cov",
     "fastapi",
     "uvicorn",
     "httpx",
@@ -47,3 +48,11 @@ Issues = "https://github.com/ephaptic/ephaptic/issues"
 
 [project.scripts]
 ephaptic = "ephaptic.cli:app"
+
+[tool.coverage.run]
+branch = true
+source = ["ephaptic"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
