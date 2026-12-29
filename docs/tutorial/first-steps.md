@@ -208,7 +208,7 @@ Now, we can finally use the client.
 
     ```typescript title="frontend/src/App.tsx"
     import { connect } from "@ephaptic/client";
-    import { type EphapticService } from "./schema";
+    import type { EphapticService } from "./schema";
     import { useEffect } from "react";
 
     const client = connect({
@@ -238,7 +238,7 @@ Now, we can finally use the client.
     ```html title="frontend/src/routes/+page.svelte"
     <script lang="ts">
         import { connect } from "@ephaptic/client";
-        import { type EphapticService } from "$lib/schema";
+        import type { EphapticService } from "$lib/schema";
         import { onMount } from 'svelte';
 
         const client = connect({
@@ -257,6 +257,9 @@ Now, we can finally use the client.
 
     <h1>Check the console!</h1>
     ```
+
+    !!! note
+        SvelteKit 3 replaced `$lib` with `#lib`, and wants the full filename. If that's what you have, use `"#lib/schema.d.ts"` instead of `"$lib/schema"`, both here and in the rest of the docs.
 
 
 !!! info "Going to Production?"

@@ -42,7 +42,7 @@ Look what happens. Instantly. Hover over the `add` function in your IDE, and you
 > `(method) EphapticService.add(a: number, b: number | null): Promise<number>`
 
 !!! tip
-    If you don't see anything, make sure both the type-generation commands from earlier, with the `--watch` flag.
+    If you don't see anything, make sure both the type-generation commands from earlier are running, with the `--watch` flag.
     If you still don't see anything, make sure your TypeScript-enabled (e.g. Intellisense) extension is enabled. We recommend VSCode for this.
 
 What did we change on the TypeScript side? Nothing! But now, the second `b` parameter has the `number | null` type.
@@ -162,7 +162,7 @@ Let's define it globally.
     // We can import the `User` type from the schema with the same name as our model.
     import type { EphapticService, User } from "$lib/schema";
 
-    let user: User | null = null;
+    let user = $state<User | null>(null);
 
     onMount(async () => {
         user = await client.get_user();
