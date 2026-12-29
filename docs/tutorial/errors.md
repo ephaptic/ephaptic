@@ -67,6 +67,7 @@ Some codes come from ephaptic itself:
 | `UNAUTHORIZED` | the function has `requires_login`, and the caller isn't logged in |
 | `RATELIMIT` | too many calls; `data.retry_after` is how many seconds to wait |
 | `NOT_FOUND` | there's no function with that name |
+| `HTTP_ONLY` | the function has a [dependency](router.md#dependencies) which only works over HTTP |
 | `INTERNAL` | an [unhandled exception](#debug-mode) |
 | `CONNECT_FAILED`, `DISCONNECTED`, `TIMEOUT` | the client couldn't connect, lost the connection, or gave up waiting |
 

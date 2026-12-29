@@ -115,3 +115,26 @@ Now, you can run this app, and send both authenticated and unauthenticated reque
 
     ephaptic.include(router) # this gives the router a handle onto Ephaptic, *and* it includes the router to the FastAPI app.
     ```
+
+### Dependencies
+
+FastAPI's `Depends(...)` works over RPC as well, so whatever protects a route over HTTP also protects it over RPC. It doesn't matter whether it's on the function, the route, the router, or the app:
+
+```python
+from fastapi import Depends, HTTPException
+
+def admin_only():
+    if active_user() != 'admin':
+        raise HTTPException(403, 'Admins only!')
+
+@router.get('/stats', dependencies=[Depends(admin_only)])
+def stats() -> dict[str, int]:
+    return {'users': 42}
+```
+
+Parameters that use `Depends` are filled in for you. They aren't part of the generated client types, and a client can't pass them.
+
+There's one catch: an RPC call isn't an HTTP request, so there's no `Request`, headers, cookies or query string to read. A function with a dependency that needs one of those can only be called over HTTP, and RPC callers get an `HTTP_ONLY` error. That includes FastAPI's own `OAuth2PasswordBearer`. For auth that works on both sides, use the identity loaders with `requires_login=True`, or `active_user()` in your dependency like above.
+
+!!! warning
+    Before version 0.5.1, dependencies were **skipped** over RPC, and `response_model` didn't filter RPC results. If you use either to protect something, please upgrade.
