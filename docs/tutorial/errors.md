@@ -56,6 +56,20 @@ When an exposed function raises an error, the client promise rejects with the er
         print(err.code, err.message, err.data)
     ```
 
+### Errors you didn't raise
+
+Some codes come from ephaptic itself:
+
+| Code | Meaning |
+| --- | --- |
+| `VALIDATION_ERROR` | the arguments don't match the type hints |
+| `RETURN_VALIDATION_ERROR` | the function returned something that doesn't match its return type |
+| `UNAUTHORIZED` | the function has `requires_login`, and the caller isn't logged in |
+| `RATELIMIT` | too many calls; `data.retry_after` is how many seconds to wait |
+| `NOT_FOUND` | there's no function with that name |
+| `INTERNAL` | an [unhandled exception](#debug-mode) |
+| `CONNECT_FAILED`, `DISCONNECTED`, `TIMEOUT` | the client couldn't connect, lost the connection, or gave up waiting |
+
 ## Custom errors in your app
 
 Instead of using `ServiceError` for everything, you can extend the `ServiceError` class and set custom defaults. This will give you reusable errors that you can raise anywhere.
@@ -103,7 +117,7 @@ async def withdraw(amount: int) -> str:
 
 After regenerating your schema, the client gets an `EphapticErrors` interface mapping each code to the shape of its `data`:
 
-```typescript title="ephaptic.d.ts"
+```typescript title="schema.d.ts"
 export interface EphapticErrors {
   INSUFFICIENT_FUNDS: InsufficientFundsData;
 }
@@ -161,13 +175,15 @@ def handle_timeout(exc):
 
 A handler can return a `ServiceError`, a `{ code, message, data }` dict, or a normal response object.
 
+These handlers only apply to RPC calls. If the function is also on a [Router](router.md), HTTP callers go through FastAPI's `@app.exception_handler` as usual.
+
 ### Resolution order
 
 When an exposed function raises during an RPC call, ephaptic resolves the error in this order:
 
 1. Is it a `ServiceError` (or a subclass)? Then it is directly serialized and returned.
-2. Is it a FastAPI `HTTPException`? Then it is mapped to a `ServiceError` with code `HTTP_xxx`.
-3. Is there an `@ephaptic.exception_handler` registered that matches the error? Then that handler is used, and its response is returned.
+2. Is there an `@ephaptic.exception_handler` registered that matches the error? Then that handler is used, and its response is returned.
+3. Is it a FastAPI `HTTPException`? Then it is mapped to a `ServiceError` with code `HTTP_xxx`.
 4. Is there an `@app.exception_handler` on the FastAPI app that matches the error? Then that handler is used, and its response is returned.
 5. If nothing matched, a generic `INTERNAL` error is returned. The stack trace and other details can be exposed when using [debug mode](#debug-mode).
 
@@ -179,6 +195,6 @@ By default, unhandled exceptions never send their message or traceback to the cl
 ephaptic = Ephaptic.from_app(app, debug=True)
 ```
 
-You can set `debug=True` for the ephaptic instance, or you can toggle `app.debug = True` for your FastAPI app.
+You can set `debug=True` for the ephaptic instance, or create your FastAPI app with `FastAPI(debug=True)`. (The app's setting is read once, in `from_app`, so changing `app.debug` afterwards does nothing.)
 
 When you are in debug mode, any unhandled exception's `message` includes the exception's type and its text, and the `data.traceback` contains the full stack traceback. Avoid using this mode in production, as it can leak sensitive data.

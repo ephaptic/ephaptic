@@ -49,10 +49,10 @@ It comes with the following benefits:
     - Ephaptic will return your Pydantic model or primitive type or a combination of both as a TypeScript interface on the client (or whatever other Ephaptic client you use), while FastAPI will return it JSON-serialized for your other clients.
 - Functions exposed via the Router will show up in the FastAPI-generated `openapi.json`, meaning Ephaptic routes will even show up, fully typed, in your Swagger UI.
 - You only need to define your identity loader (ephaptic) and your http identity loader (you are passed a `fastapi.Request` object as context) once, then they are both selectively used and stored as the `active_user()`.
-- For specific logic, you can use `ephaptic.ctx.is_http()` and `ephaptic.ctx.is_rpc()` within your functions. Instead of defining two almost duplicated functions for RPC-specific and HTTP-specific logic, you can put them under one function and then use these in an if-statement to branch out your logic.
-- There are built in Quality-Of-Life features like a ratelimiter that works both with FastAPI and Ephaptic.
+- For specific logic, you can use `is_http()` and `is_rpc()` (`from ephaptic import is_http, is_rpc`) within your functions. Instead of defining two almost duplicated functions for RPC-specific and HTTP-specific logic, you can put them under one function and then use these in an if-statement to branch out your logic.
+- There are built in Quality-Of-Life features like a ratelimiter that works both with FastAPI and Ephaptic: `@router.get('/echo', limit='10/m')`. (Without the Router, it's `@ephaptic.expose(rate_limit='10/m')`.)
 - You can even write streaming logic in both RPC and HTTP!
-    - Ephaptic uses the simple `for await (const x of stream) { ... }` syntax, while for HTTP it returns your objects in a JSONL SSE format. Works with OpenAPI also.
+    - Ephaptic uses the simple `for await (const x of stream) { ... }` syntax, while for HTTP it returns your objects as JSONL (one JSON object per line). Works with OpenAPI also. The HTTP side needs FastAPI 0.134 or newer.
     - For both formats you simply have to annotate response with `AsyncGenerator` / `Generator`, and `yield` each item.
 - Typed, structured errors work in both worlds: raise a `ServiceError` (or a FastAPI `HTTPException`) and it becomes a proper HTTP response for HTTP clients, and a typed `EphapticError` for RPC clients. See [Error Handling](errors.md).
 
@@ -63,7 +63,7 @@ But how do you use it?
 ### HTTP Identity Loader
 
 !!! info
-    The `http_identity_loader` is just like the other decorators. You can call it from the global import (`from ephaptic import http_identity_loader`) or you can use `@ephaptic.http_identity_loader` where `ephaptic` is your Ephaptic instance.
+    The `http_identity_loader` is just like the other decorators. You can call it from the global import (`from ephaptic import http_identity_loader`) or you can use `@ephaptic.http_identity_loader` where `ephaptic` is your Ephaptic instance. The global one only counts if it runs *before* you create the instance.
 
 ```python
 from fastapi import FastAPI, Request
@@ -93,7 +93,7 @@ class EchoResult(pydantic.BaseModel):
     active_user: str
     message: str
 
-@router.get('/echo', requires_login=True) # requires_login means the result of load_user must NOT be None.
+@router.get('/echo', requires_login=True) # requires_login means the result of load_user (or load_user_http) must NOT be None.
 def echo(message: str) -> EchoResult:
     return EchoResult(
         is_rpc=is_rpc(),
