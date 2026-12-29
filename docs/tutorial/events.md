@@ -18,7 +18,7 @@ class SomethingHappened(BaseModel): # (1)
     message: str
     isError: bool = False
 
-# Now, broadcast the event.
+# Now, send the event. `ephaptic.emit` only sends it to the client that made this call.
 
 @ephaptic.expose
 async def broadcastEvent(event: SomethingHappened) -> None:
@@ -30,10 +30,10 @@ async def broadcastEvent(event: SomethingHappened) -> None:
 We can also use the [identity loading](security.md) feature to broadcast to specific user(s):
 
 ```python
-await ephaptic.to(1).emit(event) # (1)
+await ephaptic.to("1").emit(event) # (1)
 ```
 
-1. Here, `1` is the user ID that we want to emit to. You can provide a list, or a group of args. Ex. `.to(1, 2, 3)`, or `.to([1, 2, 3])`
+1. Here, `"1"` is the user ID that we want to emit to. It has to be the same type that your identity loader returns (ours returns a string, so `.to(1)` would reach nobody). You can provide a list, or a group of args. Ex. `.to("1", "2", "3")`, or `.to(["1", "2", "3"])`
 
 But what does this do?
 

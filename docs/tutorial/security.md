@@ -13,7 +13,7 @@ $ uv add pyjwt
 Now, we can edit the backend file.
 
 ```python title="backend/src/app.py"
-from ephaptic import Ephaptic, ServiceError, identity_loader, active_user
+from ephaptic import Ephaptic, ServiceError, active_user
 from datetime import datetime, timezone, timedelta
 import jwt
 import random, string
@@ -34,7 +34,7 @@ def verify_token(token):
     except jwt.PyJWTError: # expired, tampered with, or just not a JWT
         return None
 
-@identity_loader # This decorator tells ephaptic the function we are using to load identity, from the auth payload.
+@ephaptic.identity_loader # This decorator tells ephaptic the function we are using to load identity, from the auth payload.
 def load_identity(auth):
     if not isinstance(auth, dict): # clients that connect without `auth` send nothing at all
         return None
@@ -52,10 +52,13 @@ async def login(username: str) -> str: # Expose a login function that returns a 
     # A ServiceError reaches the client as-is; a plain Exception would arrive as a generic `INTERNAL` error.
     raise ServiceError("Invalid username.", code="INVALID_LOGIN", status_code=401)
 
-@ephaptic.expose
+@ephaptic.expose(requires_login=True) # Anyone who isn't logged in gets an `UNAUTHORIZED` error.
 async def get_user() -> str:
     return active_user()
 ```
+
+!!! info "What can I return from the identity loader?"
+    A string, an integer, a boolean, or a `UUID`. Anything else (a dict, your Pydantic `User`...) is treated as not logged in, so return the user's ID and look the rest up when you need it.
 
 !!! warning "Restricting origins"
     WebSockets aren't subject to the browser's same-origin policy, so any website could open a connection to your backend. If you rely on credentials which browsers will send, like cookies, you should probably pass an origin allow-list so only your own frontend can connect:
@@ -63,6 +66,8 @@ async def get_user() -> str:
     ```python
     ephaptic = Ephaptic.from_app(app, allowed_origins=["https://myapp.com"])
     ```
+
+    This also turns away clients that don't send an `Origin` header at all, like the Python client.
 
     Token-based auth (like the JWTs below, sent explicitly in the `auth` object) is not vulnerable to this, since another origin can't read your token out of `localStorage`.
 
