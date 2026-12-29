@@ -178,3 +178,28 @@ async def test_an_event_crosses_with_its_payload(client):
     client.on('pong', record)
     assert await client.ping() == 'sent'
     assert await asyncio.wait_for(seen, timeout=10) == {'ok': True}
+
+
+async def test_many_parallel_calls_share_one_connection(client):
+    # Well above the Go server's limit of 64 handlers at once.
+    results = await asyncio.gather(*(client.echo(i) for i in range(300)))
+    assert results == list(range(300))
+
+
+async def test_an_unknown_function_is_named(client):
+    with pytest.raises(EphapticError) as excinfo:
+        await client.no_such_method()
+    assert excinfo.value.code == 'NOT_FOUND'
+    assert excinfo.value.message == "Function 'no_such_method' not found."
+
+
+@pytest.mark.parametrize('token', [{}, [], {'id': 1}])
+async def test_an_unsupported_identity_is_anonymous(parity_server, token):
+    c = await connect(parity_server, auth={'token': token})
+    try:
+        assert await c.whoami() is None
+        with pytest.raises(EphapticError) as excinfo:
+            await c.secret()
+        assert excinfo.value.code == 'UNAUTHORIZED'
+    finally:
+        await c.disconnect()
