@@ -7,6 +7,7 @@ on:
     paths:
       - 'packages/js/**'
       - 'packages/python/**'
+      - 'packages/go/**'
       - '.github/workflows/tests.yml'
       - 'tests.sh'
   pull_request:
@@ -15,6 +16,7 @@ on:
     paths:
       - 'packages/js/**'
       - 'packages/python/**'
+      - 'packages/go/**'
       - '.github/workflows/tests.yml'
       - 'tests.sh'
 
@@ -38,3 +40,48 @@ jobs:
 
     - name: Run tests
       run: chmod +x tests.sh && ./tests.sh
+
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.23'
+        cache-dependency-path: packages/go/go.sum
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.10'
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Vet and test
+      working-directory: ./packages/go
+      run: |
+        test -z "$(gofmt -l .)"
+        go vet ./...
+        go test -race ./...
+
+    - name: Build the JS client and server
+      run: |
+        npm --prefix packages/js/client ci --ignore-scripts
+        npm --prefix packages/js/client run build
+        npm --prefix packages/js/server ci --ignore-scripts
+        npm --prefix packages/js/server run build
+
+    - name: Test Go and TS servers against the Python and JS clients
+      env:
+        EPHAPTIC_PARITY_SERVER: both
+      run: |
+        pip install -e "packages/python[test,server]"
+        python -m pytest packages/python/tests/parity_test.py
+        npm --prefix packages/js/client run test:parity
