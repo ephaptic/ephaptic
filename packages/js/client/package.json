@@ -1,6 +1,6 @@
 {
   "name": "@ephaptic/client",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "The universal JavaScript/TypeScript client for ephaptic.",
   "keywords": [
     "rpc"
