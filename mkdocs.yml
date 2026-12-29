@@ -83,6 +83,7 @@ nav:
     - TanStack Query Integration: advanced/tanstack.md
     - The CLI: advanced/cli.md
     - The Clients: advanced/clients.md
+    - The Go Server: advanced/go-server.md
     - Replacing REST: advanced/replacing-rest.md
 
 extra_css:
