@@ -25,6 +25,7 @@
   ],
   "scripts": {
     "test": "npm run build && node src/tests/smoke.mjs",
+    "test:unit": "vitest run --coverage",
     "build": "tsc",
     "prepublishOnly": "npm run build"
   },
@@ -32,9 +33,11 @@
     "@ephaptic/client": "file:../client",
     "@types/node": "^25.9.1",
     "@types/ws": "^8.18.1",
+    "@vitest/coverage-v8": "^1.6.1",
     "electron": "^42.2.0",
     "express": "^5.2.1",
     "typescript": "^5.9.3",
+    "vitest": "^1.6.1",
     "ws": "^8.20.1"
   },
   "peerDependencies": {
