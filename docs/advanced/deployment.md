@@ -91,7 +91,8 @@ server {
         proxy_http_version 1.1;
 
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # overwrite (don't append to) whatever the client sent, because ephaptic trusts the first entry
+        proxy_set_header X-Forwarded-For $remote_addr;
 
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -115,18 +116,18 @@ server {
     ephaptic = Ephaptic.from_app(app, ip_header="X-Forwarded-For")
     ```
 
-    Use whichever header your proxy/CDN sets (e.g. `CF-Connecting-IP` for Cloudflare). For comma-separated headers like `X-Forwarded-For`, ephaptic uses the first entry.
+    Use whichever header your proxy/CDN sets (e.g. `CF-Connecting-IP` for Cloudflare). For comma-separated headers like `X-Forwarded-For`, ephaptic uses the first entry, so make sure your proxy *overwrites* the header. If it appends to it instead (like nginx's `$proxy_add_x_forwarded_for`), the first entry is whatever the client made up.
     
     Only set this when you're behind a proxy. Because otherwise, people can set arbitrary values into `X-Forwarded-For` and fake their origin address.
 
 Now, run `docker compose up --build` and head to [localhost:80](http://localhost:80) in your browser.
 
 !!! tip
-    Make sure we remove the `url` parameter in the ephaptic constructor, as now it automatically defaults to `/_ephaptic` on the same host.
+    Make sure we remove the `url` option from `connect()` on the frontend, as now it automatically defaults to `/_ephaptic` on the same host.
 
 Congrats! We've got a production-ready ephaptic working!
 
-Well, not fully yet. We still need Redis for horizontal scaling (multiple workers), if you are using the [identity loading](../tutorial/security.md) feature or Router ratelimiting.
+Well, not fully yet. We still need Redis for horizontal scaling (multiple workers), if you are sending events to specific users with `ephaptic.to(...)`, or using rate limits.
 
 ## Redis
 
