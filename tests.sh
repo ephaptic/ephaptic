@@ -40,8 +40,8 @@ else
 fi
 
 echo -e "${YELLOW}Running Python Unit Tests...${NC}"
-pytest "$PYTHON_PACKAGE_DIR/tests/unit_test.py"
-pytest "$PYTHON_PACKAGE_DIR/tests/cli_test.py"
+pytest --cov --cov-config="$PYTHON_PACKAGE_DIR/pyproject.toml" \
+    "$PYTHON_PACKAGE_DIR/tests/"{unit,cli,server,fastapi,quart,wire,client,cli_generate}_test.py
 echo -e "${GREEN}Python Unit Tests Passed.${NC}"
 
 cd "$JS_CLIENT_DIR"
